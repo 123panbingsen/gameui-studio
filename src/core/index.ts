@@ -1,0 +1,12 @@
+export * from './types';
+export * from './resolve';
+export * from './id';
+export * from './history';
+export * from './doc';
+export * from './geometry';
+export type { Guide, SnapOptions, SnapResult } from './snap';
+export { computeSnap } from './snap';
+export * from './arrange';
+export * from './clipboard';
+export * from './patch';
+export * from './storage';

@@ -1,0 +1,78 @@
+import { describe, it, expect } from 'vitest';
+import { IdGen } from '../src/core/id';
+import { createDemoDoc, createElement, updateElement, deleteElement, hitTest, serialize, deserialize, findPage } from '../src/core/doc';
+import type { GameUIDoc } from '../src/core/types';
+
+function demo(): GameUIDoc {
+  return createDemoDoc(new IdGen(() => 0.42));
+}
+
+describe('doc', () => {
+  it('createDemoDoc 结构完整且确定性', () => {
+    const a = demo();
+    const b = demo();
+    expect(a.version).toBe(1);
+    expect(a.pages).toHaveLength(2);
+    expect(a.pages[0]?.name).toBe('Start');
+    expect(a.pages[1]?.name).toBe('Shop');
+    expect(serialize(a)).toBe(serialize(b)); // 注入种子 → 可复现
+  });
+
+  it('createElement 应用默认值与覆盖', () => {
+    const g = new IdGen(() => 0);
+    const el = createElement(g, 'button', { x: 10, y: 20, w: 100, h: 50 }, { label: '开始' });
+    expect(el.type).toBe('button');
+    if (el.type !== 'button') return;
+    expect(el.name).toBe('按钮');
+    expect(el.fill).toBe('#22c55e'); // 默认
+    expect(el.label).toBe('开始'); // 覆盖
+    expect(el.id).toMatch(/^el_1_/);
+  });
+
+  it('updateElement / deleteElement 不可变更新', () => {
+    const doc = demo();
+    const before = JSON.stringify(doc);
+    const page = doc.pages[0]!;
+    const el = page.elements[0]!;
+    const updated = updateElement(doc, page.id, el.id, { name: '改名' });
+    expect(updated.pages[0]?.elements[0]?.name).toBe('改名');
+    expect(doc.pages[0]?.elements[0]?.name).toBe('背景'); // 原文档不变
+    expect(JSON.stringify(doc)).toBe(before);
+    const removed = deleteElement(updated, page.id, el.id);
+    expect(removed.pages[0]?.elements).toHaveLength(page.elements.length - 1);
+  });
+
+  it('hitTest 命中顶层元素且跳过隐藏/锁定', () => {
+    const doc = demo();
+    const page = doc.pages[0]!;
+    // 主标题 @ (48,150,654x56)
+    const hit = hitTest(page, 300, 178);
+    expect(hit?.name).toBe('主标题');
+    // 背景 locked=true，纯背景区域不应命中
+    expect(hitTest(page, 10, 990)).toBeNull();
+    // 隐藏后不再命中
+    const titleId = page.elements.find((e) => e.name === '主标题')!.id;
+    const hidden = updateElement(doc, page.id, titleId, { visible: false });
+    expect(hitTest(hidden.pages[0]!, 300, 178)?.name).not.toBe('主标题');
+  });
+
+  it('serialize/deserialize 往返无损', () => {
+    const doc = demo();
+    const round = deserialize(serialize(doc));
+    expect(round).toEqual(doc);
+  });
+
+  it('deserialize 拒绝无效输入', () => {
+    expect(() => deserialize('{"pages": []}')).toThrow();
+    expect(() => deserialize('not json')).toThrow();
+    expect(() => deserialize('{"version": 99, "pages": [{"id":"1","name":"p","w":10,"h":10,"bg":"#000","elements":[]}]}')).toThrow(
+      /Unsupported doc version/,
+    );
+  });
+
+  it('findPage 查找', () => {
+    const doc = demo();
+    expect(findPage(doc, doc.pages[1]!.id)?.name).toBe('Shop');
+    expect(findPage(doc, 'missing')).toBeUndefined();
+  });
+});

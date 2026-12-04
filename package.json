@@ -1,0 +1,48 @@
+{
+  "name": "gameui-studio",
+  "version": "1.2.0",
+  "description": "Open-source AI-native game UI design studio — canvas editor with multi-engine export (Unity uGUI / Cocos / Godot / Flutter / SwiftUI / Web) and MCP integration.",
+  "type": "module",
+  "license": "MIT",
+  "private": false,
+  "keywords": [
+    "game-ui",
+    "design-tool",
+    "canvas",
+    "unity",
+    "cocos",
+    "godot",
+    "figma-alternative",
+    "export",
+    "mcp"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build && npm run build:mcp",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "lint": "eslint . --ext .ts,.js",
+    "format": "prettier --write \"src/**/*.{ts,css,html}\"",
+    "typecheck": "tsc --noEmit",
+    "e2e": "node tests/e2e.mjs",
+    "build:mcp": "esbuild bin/gameui-mcp.ts --bundle --platform=node --target=node18 --format=esm --outfile=dist-node/gameui-mcp.mjs",
+    "mcp": "node dist-node/gameui-mcp.mjs",
+    "mcp:selftest": "node dist-node/gameui-mcp.mjs --self-test"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@typescript-eslint/eslint-plugin": "^8.0.0",
+    "@typescript-eslint/parser": "^8.0.0",
+    "esbuild": "^0.25.0",
+    "eslint": "^9.0.0",
+    "jsdom": "^31.0.1",
+    "prettier": "^3.3.0",
+    "typescript": "^5.6.0",
+    "vite": "^6.0.0",
+    "vitest": "^2.1.0"
+  }
+}
