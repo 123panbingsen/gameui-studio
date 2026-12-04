@@ -4,16 +4,9 @@
 
 **开源 AI 原生游戏 UI 设计编辑器** — 画布设计 → 多游戏引擎代码导出
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE) [![TypeScript](https://img.shields.io/badge/TypeScript-strict-blue)](tsconfig.json) [![Node](https://img.shields.io/badge/node-%3E%3D18-green)](package.json)
+[![CI](https://github.com/123panbingsen/gameui-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/123panbingsen/gameui-studio/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE) [![TypeScript](https://img.shields.io/badge/TypeScript-strict-blue)](tsconfig.json) [![Node](https://img.shields.io/badge/node-%3E%3D18-green)](package.json)
 
 *Canvas editor → Unity uGUI / Cocos Creator / Godot / Flutter / SwiftUI / Web*
-
-<!-- TODO（发布前必须处理）：
-  1. 下方「快速开始」中的仓库地址是占位符，替换为实际地址
-  2. 在此插入一张编辑器界面截图或操作 GIF（建议放 docs/screenshot.png），
-     可视化设计工具的第一屏必须让读者看得见产品
-  3. 可选：补上真实的 GitHub Actions 状态徽章（需要 owner/repo 才能生成）
--->
 
 </div>
 
@@ -123,7 +116,7 @@ claude mcp add gameui -- node "$PWD/dist-node/gameui-mcp.mjs" --doc "$PWD/gameui
 需要 [Node.js 18+](https://nodejs.org)。
 
 ```bash
-git clone https://github.com/<你的仓库地址>/gameui-studio.git   # ← 替换为实际仓库地址
+git clone https://github.com/123panbingsen/gameui-studio.git
 cd gameui-studio
 npm install
 npm run dev        # 开发模式，http://localhost:8643，热更新
