@@ -1,11 +1,12 @@
 /**
  * 试玩预览 — 全屏遮罩 + 干净渲染当前页
- * 运行 scene/runtime 状态机：点击执行交互动作（跳页/显隐），按钮按 hover/pressed/disabled 状态渲染。
- * 分辨率切换：锚点元素按 anchoredBox 实时映射，直观验证多分辨率适配。
+ * 元素页：沿用 scene/runtime 交互状态机（跳页/显隐/换肤），行为不变。
+ * 实体页（1.4.0）：切 World 驱动 —— 固定步长跑 defaultSystems，渲染器直读 World.transforms。
+ * 分辨率切换：两种页面都按 anchoredBox 实时映射，直观验证多分辨率适配。
  */
 import type { EditorStore } from './store';
-import type { Element, ElementPage, Page } from '../core/types';
-import { isElementNative } from '../core/types';
+import type { Element, EntityPage, Page } from '../core/types';
+import { isElementNative, isEntityNative } from '../core/types';
 import { CanvasRenderer } from '../render/renderer';
 import type { Viewport } from '../render/renderer';
 import { anchoredBox } from '../core/geometry';
@@ -20,6 +21,10 @@ import {
 import type { PreviewState } from '../scene/runtime';
 import { resolveStateStyle } from '../scene/states';
 import type { UiState } from '../scene/states';
+import { createEntityPreviewWorld } from '../scene/preview-runtime';
+import { advanceFixedStep, createFixedStepClock } from '../runtime/world';
+import type { FixedStepClock, World } from '../runtime/world';
+import { defaultSystems } from '../runtime/systems';
 import { t } from '../i18n/index';
 
 const CHROME_OFF = {
@@ -51,6 +56,10 @@ export function openPreview(store: EditorStore): void {
   let pressedId: string | null = null;
   let ratioMode: RatioMode = 'design';
   let closed = false;
+  /** 实体页运行态（首次进入实体页时创建；切回元素页/退出时清空） */
+  let entitySession: { world: World; clock: FixedStepClock } | null = null;
+  let rafId = 0;
+  let lastTs = 0;
 
   /* ── 遮罩骨架 ── */
   const overlay = document.createElement('div');
@@ -75,10 +84,9 @@ export function openPreview(store: EditorStore): void {
   const renderer = new CanvasRenderer(canvas);
   let vp: Viewport = { zoom: 1, panX: 0, panY: 0 };
 
-  const page = (): ElementPage => {
+  const page = (): Page => {
     const p = doc.pages.find((x) => x.id === state.pageId);
-    // 试玩预览当前只支持元素原生页（实体页需 1.4.0 的运行时会话）
-    if (!p || !isElementNative(p)) throw new Error('preview: invalid pageId');
+    if (!p) throw new Error('preview: invalid pageId');
     return p;
   };
 
@@ -98,6 +106,57 @@ export function openPreview(store: EditorStore): void {
     return anchoredBox(el, p, rt);
   };
 
+  /* ── 实体页运行态（World 驱动） ── */
+  const syncEntitySession = (p: EntityPage, rt: { w: number; h: number }): World => {
+    if (!entitySession) {
+      entitySession = {
+        world: createEntityPreviewWorld(p, rt, doc.animations ?? []),
+        clock: createFixedStepClock(),
+      };
+    }
+    entitySession = {
+      ...entitySession,
+      world: {
+        ...entitySession.world,
+        viewport: { designW: p.w, designH: p.h, w: rt.w, h: rt.h },
+      },
+    };
+    return entitySession.world;
+  };
+
+  const stopEntityLoop = (): void => {
+    if (rafId) cancelAnimationFrame(rafId);
+    rafId = 0;
+    lastTs = 0;
+    entitySession = null;
+  };
+
+  /** 实体页动画循环：固定步长推进（dt 钳制在 advanceFixedStep 内），渲染直读 World.transforms */
+  const entityLoop = (ts: number): void => {
+    rafId = 0;
+    if (closed) return;
+    const p = page();
+    if (!isEntityNative(p)) {
+      entitySession = null;
+      return;
+    }
+    const rt = runtimeSize(p);
+    const world = syncEntitySession(p, rt);
+    const dt = lastTs === 0 ? 0 : (ts - lastTs) / 1000;
+    lastTs = ts;
+    const session = entitySession;
+    if (!session) return;
+    const r = advanceFixedStep(world, session.clock, dt, defaultSystems());
+    entitySession = { world: r.world, clock: r.clock };
+    renderer.markDirty();
+    renderer.render(p, vp, CHROME_OFF, { world: r.world });
+    rafId = requestAnimationFrame(entityLoop);
+  };
+
+  const ensureEntityLoop = (): void => {
+    if (!rafId && !closed) rafId = requestAnimationFrame(entityLoop);
+  };
+
   /* ── 渲染 ── */
   const repaint = (): void => {
     if (closed) return;
@@ -106,6 +165,17 @@ export function openPreview(store: EditorStore): void {
     const isDesign = rt.w === p.w && rt.h === p.h;
     pageLabel.textContent = `${p.name} · ${rt.w}×${rt.h}${isDesign ? '' : ` (设计 ${p.w}×${p.h})`}`;
     backBtn.disabled = !canBack(state);
+
+    // 实体页：切 World 驱动（固定步长 + 直读 transforms），元素交互状态机不参与
+    if (isEntityNative(p)) {
+      const world = syncEntitySession(p, rt);
+      renderer.markDirty();
+      renderer.render(p, vp, CHROME_OFF, { world });
+      ensureEntityLoop();
+      return;
+    }
+    stopEntityLoop();
+
     // 干净页：不可见元素与热区不画；交互元素按 hover/pressed/disabled 换肤；锚点元素映射到运行时尺寸
     const visible = p.elements.filter((el) => el.type !== 'hotspot' && isVisible(state, el));
     const elements = mapPreviewElements(visible, hoverId, pressedId).map((el) => {
@@ -130,6 +200,8 @@ export function openPreview(store: EditorStore): void {
   /* ── 命中（含热区，尊重显隐覆盖，按运行时盒子） ── */
   const hit = (clientX: number, clientY: number): Element | null => {
     const p = page();
+    // 实体页的点击语义由 1.5.0 script-vm 接管；本版不做元素级命中
+    if (!isElementNative(p)) return null;
     const rt = runtimeSize(p);
     const pt = CanvasRenderer.toPage(clientX, clientY, canvas, vp);
     for (let i = p.elements.length - 1; i >= 0; i--) {
@@ -194,6 +266,7 @@ export function openPreview(store: EditorStore): void {
   });
   const exit = (): void => {
     closed = true;
+    stopEntityLoop();
     window.removeEventListener('resize', fit);
     delete window.__gameuiPreview;
     overlay.remove();
@@ -233,6 +306,7 @@ export function openPreview(store: EditorStore): void {
   window.__gameuiPreview = {
     vp: () => vp,
     state: () => state,
+    world: () => entitySession?.world ?? null,
   };
 }
 
@@ -241,6 +315,7 @@ declare global {
     __gameuiPreview?: {
       vp: () => Viewport;
       state: () => PreviewState;
+      world: () => World | null;
     };
   }
 }
