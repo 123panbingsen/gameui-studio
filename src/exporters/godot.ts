@@ -3,6 +3,7 @@
  * 锚点元素：显式 anchor_left/top/right/bottom + offset_*（offset 从锚点出发，Y 向下）
  */
 import type { Exporter, ExportResult, ExportContext } from './base';
+import { resolveElements } from '../core/scene-graph';
 import { godotControl, resolveAssetPath } from './base';
 import { hexToGodot, escString, PRESET_AXES, anchorExtents } from '../core/geometry';
 import type { Page, Element } from '../core/types';
@@ -75,11 +76,12 @@ export const godotExporter: Exporter = {
     const root = `GameUI_${page.name.replace(/[^A-Za-z0-9_]/g, '_')}`;
     const lines: string[] = [];
 
+    const els = resolveElements(page);
     // 图片资产 → ext_resource 声明（按路径去重，多元素共用同一资源）；元素 id → 资源 id 稳定映射
     const resIdOf = new Map<string, string>();
     const extLines: string[] = [];
     const idByPath = new Map<string, string>();
-    for (const el of page.elements) {
+    for (const el of els) {
       const assetPath = resolveAssetPath(el, ctx);
       if (!assetPath) continue;
       const id = idByPath.get(assetPath) ?? String(extLines.length + 1);
@@ -105,7 +107,7 @@ export const godotExporter: Exporter = {
     lines.push(`offset_right = ${page.w}.0`);
     lines.push(`offset_bottom = ${page.h}.0`);
 
-    page.elements.forEach((el, i) => {
+    els.forEach((el, i) => {
       // 九宫格图片 → NinePatchRect；普通带资源图片 → TextureRect + texture；其余沿用控件映射
       const resId = el.type === 'image' ? resIdOf.get(el.id) : undefined;
       const type = el.type === 'image' && resId && el.nineSlice ? 'NinePatchRect' : godotControl(el);

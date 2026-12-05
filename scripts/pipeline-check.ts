@@ -6,6 +6,7 @@
  *   node C:/tmp/pc.mjs
  */
 import { createDemoDoc } from '../src/core/doc';
+import { resolveElements } from '../src/core/scene-graph';
 import { IdGen } from '../src/core/id';
 import { pageToIr } from '../src/ir/from-canvas';
 import { irToPage } from '../src/ir/to-canvas';
@@ -16,7 +17,7 @@ const ids = new IdGen(() => 0.42);
 const doc = createDemoDoc(ids, 750, 1334);
 const page = doc.pages[0]!;
 
-console.log(`画布页面：${page.name} · ${page.elements.length} 元素`);
+console.log(`画布页面：${page.name} · ${resolveElements(page).length} 元素`);
 
 // 1) 画布 → IR
 const ir = pageToIr(page, ids);

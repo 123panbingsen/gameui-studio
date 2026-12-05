@@ -3,6 +3,7 @@
  * 脏标记约定：每次 render 消费 dirty；调用方负责在内容/视口变化时 markDirty。
  */
 import type { Page, Element, ImageElement } from '../core/types';
+import { resolveElements } from '../core/scene-graph';
 import type { Guide } from '../core/snap';
 
 export interface Viewport {
@@ -111,7 +112,8 @@ export class CanvasRenderer {
     ctx.rect(0, 0, page.h === 0 ? 0 : page.w, page.h);
     ctx.clip();
 
-    for (const el of page.elements) {
+    const els = resolveElements(page);
+    for (const el of els) {
       if (el.visible === false) continue;
       ctx.save();
       if (el.rotation) {
@@ -133,7 +135,7 @@ export class CanvasRenderer {
 
     // 选区
     const selSet = new Set(opts.selectedIds);
-    const sels = page.elements.filter((e) => selSet.has(e.id));
+    const sels = els.filter((e) => selSet.has(e.id));
     if (sels.length === 1 && sels[0]) {
       this.drawSelection(sels[0], vp);
     } else if (sels.length > 1) {
@@ -148,7 +150,7 @@ export class CanvasRenderer {
       ctx.setLineDash([]);
     }
 
-    const hover = page.elements.find((e) => e.id === opts.hoverId);
+    const hover = els.find((e) => e.id === opts.hoverId);
     if (hover && !selSet.has(hover.id)) {
       ctx.save();
       ctx.strokeStyle = accent();

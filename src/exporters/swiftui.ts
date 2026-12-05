@@ -3,6 +3,7 @@
  * 锚点元素：页面含锚点元素时用 GeometryReader 包裹 ZStack，锚点子项按边距/中心偏移计算 position/frame
  */
 import type { Exporter, ExportResult, ExportContext } from './base';
+import { resolveElements } from '../core/scene-graph';
 import { resolveAssetPath } from './base';
 import { hexToSwift, escString, elFill, elRadius, PRESET_AXES, anchorExtents } from '../core/geometry';
 import type { Page, Element } from '../core/types';
@@ -91,8 +92,9 @@ export const swiftuiExporter: Exporter = {
   icon: '🍎',
   run(page: Page, ctx?: ExportContext): ExportResult {
     const cls = `GameUIExport${page.name.replace(/[^A-Za-z0-9_]/g, '_')}`;
-    const anyAnchored = page.elements.some((el) => el.anchor && el.anchor.preset !== 'top-left');
-    const children = page.elements
+    const els = resolveElements(page);
+    const anyAnchored = els.some((el) => el.anchor && el.anchor.preset !== 'top-left');
+    const children = els
       .filter((el) => el.visible !== false)
       .map((el) => `        ${swiftuiView(el, page, ctx)}`)
       .join('\n');

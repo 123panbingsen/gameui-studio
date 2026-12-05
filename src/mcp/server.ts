@@ -6,6 +6,7 @@
  */
 import type { GameUIDoc, Element, Page } from '../core/types';
 import { DOC_SCHEMA_VERSION } from '../core/types';
+import { resolveElements } from '../core/scene-graph';
 import {
   findPage,
   findElement,
@@ -242,7 +243,7 @@ export function createMcpServer(deps: McpDeps): McpServer {
             name: p.name,
             w: p.w,
             h: p.h,
-            elements: p.elements.length,
+            elements: resolveElements(p).length,
           })),
         });
 

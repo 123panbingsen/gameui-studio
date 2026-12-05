@@ -3,6 +3,7 @@
  * 锚点元素：页面含锚点元素时用 LayoutBuilder 包裹 Stack，锚点子项按边距/中心偏移定位（c.maxWidth/maxHeight）
  */
 import type { Exporter, ExportResult, ExportContext } from './base';
+import { resolveElements } from '../core/scene-graph';
 import { resolveAssetPath } from './base';
 import { hexToFlutter, escString, elFill, elRadius, PRESET_AXES, anchorExtents } from '../core/geometry';
 import type { Page, Element } from '../core/types';
@@ -83,8 +84,9 @@ export const flutterExporter: Exporter = {
   icon: '🐦',
   run(page: Page, ctx?: ExportContext): ExportResult {
     const cls = `GameUIExport${page.name.replace(/[^A-Za-z0-9_]/g, '_')}`;
-    const anyAnchored = page.elements.some((el) => el.anchor && el.anchor.preset !== 'top-left');
-    const children = page.elements
+    const els = resolveElements(page);
+    const anyAnchored = els.some((el) => el.anchor && el.anchor.preset !== 'top-left');
+    const children = els
       .filter((el) => el.visible !== false)
       .map((el) => `      Positioned(${flutterPosition(el, page)}child: ${flutterWidget(el, ctx)})`)
       .join(',\n');

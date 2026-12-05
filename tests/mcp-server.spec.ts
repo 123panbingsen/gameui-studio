@@ -4,6 +4,7 @@ import type { McpServer } from '../src/mcp/server';
 import { IdGen } from '../src/core/id';
 import { createDemoDoc } from '../src/core/doc';
 import { DOC_SCHEMA_VERSION } from '../src/core/types';
+import { resolveElements } from '../src/core/scene-graph';
 import type { GameUIDoc } from '../src/core/types';
 
 function makeServer(readOnly = false): { server: McpServer; getDoc: () => GameUIDoc; writes: number } {
@@ -130,14 +131,14 @@ describe('MCP server · 工具', () => {
 
   it('update_element 修改并回写', () => {
     const page = s.getDoc().pages[0]!;
-    const el = page.elements.find((e) => e.type === 'text')!;
+    const el = resolveElements(page).find((e) => e.type === 'text')!;
     const r = call('update_element', { elementId: el.id, patch: { text: 'MCP 改的', x: 12 } });
     expect(r.isError).toBe(false);
     const updated = JSON.parse(r.text) as { text: string; x: number };
     expect(updated.text).toBe('MCP 改的');
     expect(updated.x).toBe(12);
     // 文档真的变了
-    const after = s.getDoc().pages[0]!.elements.find((e) => e.id === el.id)!;
+    const after = resolveElements(s.getDoc().pages[0]!).find((e) => e.id === el.id)!;
     expect((after as { text: string }).text).toBe('MCP 改的');
   });
 
@@ -148,13 +149,13 @@ describe('MCP server · 工具', () => {
   });
 
   it('add_element 新建元素并回写', () => {
-    const before = s.getDoc().pages[0]!.elements.length;
+    const before = resolveElements(s.getDoc().pages[0]!).length;
     const r = call('add_element', { type: 'button', x: 10, y: 20, w: 120, h: 48, props: { label: '好' } });
     expect(r.isError).toBe(false);
     const el = JSON.parse(r.text) as { type: string; label: string; w: number };
     expect(el.type).toBe('button');
     expect(el.label).toBe('好');
-    expect(s.getDoc().pages[0]!.elements.length).toBe(before + 1);
+    expect(resolveElements(s.getDoc().pages[0]!).length).toBe(before + 1);
   });
 
   it('add_element 未知类型报错', () => {
@@ -164,16 +165,16 @@ describe('MCP server · 工具', () => {
 
   it('delete_element 删除', () => {
     const page = s.getDoc().pages[0]!;
-    const id = page.elements[0]!.id;
+    const id = resolveElements(page)[0]!.id;
     const r = call('delete_element', { elementId: id });
     expect(r.isError).toBe(false);
-    expect(s.getDoc().pages[0]!.elements.some((e) => e.id === id)).toBe(false);
+    expect(resolveElements(s.getDoc().pages[0]!).some((e) => e.id === id)).toBe(false);
   });
 
   it('只读模式不写回', () => {
     const ro = makeServer(true);
     const page = ro.getDoc().pages[0]!;
-    const el = page.elements[0]!;
+    const el = resolveElements(page)[0]!;
     const r = ro.server.handle({
       jsonrpc: '2.0',
       id: 1,
@@ -181,7 +182,7 @@ describe('MCP server · 工具', () => {
       params: { name: 'update_element', arguments: { elementId: el.id, patch: { x: 99 } } },
     });
     expect(r).toBeTruthy();
-    expect(ro.getDoc().pages[0]!.elements[0]!.x).toBe(el.x); // 未变
+    expect(resolveElements(ro.getDoc().pages[0]!)[0]!.x).toBe(el.x); // 未变
   });
 
   it('未知工具名返回工具错误', () => {

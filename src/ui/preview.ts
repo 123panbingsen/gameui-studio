@@ -4,7 +4,8 @@
  * 分辨率切换：锚点元素按 anchoredBox 实时映射，直观验证多分辨率适配。
  */
 import type { EditorStore } from './store';
-import type { Element, Page } from '../core/types';
+import type { Element, ElementPage, Page } from '../core/types';
+import { isElementNative } from '../core/types';
 import { CanvasRenderer } from '../render/renderer';
 import type { Viewport } from '../render/renderer';
 import { anchoredBox } from '../core/geometry';
@@ -74,9 +75,10 @@ export function openPreview(store: EditorStore): void {
   const renderer = new CanvasRenderer(canvas);
   let vp: Viewport = { zoom: 1, panX: 0, panY: 0 };
 
-  const page = (): Page => {
+  const page = (): ElementPage => {
     const p = doc.pages.find((x) => x.id === state.pageId);
-    if (!p) throw new Error('preview: invalid pageId');
+    // 试玩预览当前只支持元素原生页（实体页需 1.4.0 的运行时会话）
+    if (!p || !isElementNative(p)) throw new Error('preview: invalid pageId');
     return p;
   };
 

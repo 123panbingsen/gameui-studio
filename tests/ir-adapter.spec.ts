@@ -18,6 +18,7 @@ import {
 } from '../src/ir/from-canvas';
 import { DEFAULT_CANVAS_H, DEFAULT_CANVAS_W, irToPage } from '../src/ir/to-canvas';
 import { validateIr } from '../src/ir/validate';
+import { resolveElements } from '../src/core/scene-graph';
 
 interface Geom {
   x: number;
@@ -310,7 +311,7 @@ describe('from-canvas', () => {
     for (const page of doc.pages) {
       const ir = pageToIr(page, gen);
       expect(validateIr(ir).issues).toEqual([]);
-      expect(irToPage(ir, gen).elements).toHaveLength(page.elements.length);
+      expect(irToPage(ir, gen).elements).toHaveLength(resolveElements(page).length);
     }
   });
 });
@@ -450,9 +451,10 @@ describe('to-canvas', () => {
       el(gen, 'button', { x: 48, y: 1180, w: 654, h: 76 }, { name: 'play', label: '开始' }),
     ]);
     const page = irToPage(pageToIr(source, gen), gen, 'Roundtrip');
-    expect(page.elements).toHaveLength(source.elements.length);
+    const sourceEls = resolveElements(source);
+    expect(page.elements).toHaveLength(sourceEls.length);
     page.elements.forEach((element, i) => {
-      const origin = source.elements[i]!;
+      const origin = sourceEls[i]!;
       expect(Math.abs(element.x - origin.x)).toBeLessThanOrEqual(1);
       expect(Math.abs(element.y - origin.y)).toBeLessThanOrEqual(1);
       expect(Math.abs(element.w - origin.w)).toBeLessThanOrEqual(1);

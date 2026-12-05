@@ -291,10 +291,7 @@ export function aiReskin(store: EditorStore, q: string): void {
         return el;
     }
   });
-  store.doc = {
-    ...store.doc,
-    pages: store.doc.pages.map((pg) => (pg.id === p.id ? { ...pg, bg: theme.bg, elements: els } : pg)),
-  };
+  store.replacePageContent(els, theme.bg);
   store.commit();
 }
 
@@ -314,9 +311,6 @@ export function aiOptimize(store: EditorStore): void {
       h: Math.max(24, Math.round(el.h / grid) * grid),
     };
   });
-  store.doc = {
-    ...store.doc,
-    pages: store.doc.pages.map((pg) => (pg.id === p.id ? { ...pg, elements: els } : pg)),
-  };
+  store.replacePageContent(els);
   store.commit();
 }

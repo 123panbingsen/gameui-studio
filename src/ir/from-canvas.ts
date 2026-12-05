@@ -8,6 +8,7 @@
  * - 所有 IrLayer 必有字段都显式落值，不出现 undefined
  */
 import type { Element, ElementType, Page } from '../core/types';
+import { resolveElements } from '../core/scene-graph';
 import type { IdGen } from '../core/id';
 import type {
   AssetRef,
@@ -310,7 +311,7 @@ function elementToLayer(el: Element, index: number, page: Page, ids: IdGen): IrL
  */
 export function pageToIr(page: Page, ids: IdGen): IrDoc {
   const layers: IrLayer[] = [rootLayer()];
-  const elements = page.elements ?? [];
+  const elements = resolveElements(page);
   elements.forEach((el, index) => {
     layers.push(elementToLayer(el, index, page, ids));
   });

@@ -2,12 +2,13 @@
  * 文档操作 API — 所有画布变更的纯函数入口
  * UI 层只允许通过这些函数改文档，保证历史记录与导出的一致性。
  */
-import type { Element, ElementType, GameUIDoc, Page, ComponentDef } from './types';
-import { ELEMENT_META } from './types';
+import type { Element, ElementPage, ElementType, EntityPage, GameUIDoc, Page, ComponentDef } from './types';
+import { ELEMENT_META, isElementNative, isEntityNative } from './types';
 import type { IdGen } from './id';
 import { resolveElement, instancesOfComponent } from './resolve';
+import { resolveElements } from './scene-graph';
 
-export function createPage(idGen: IdGen, name: string, w: number, h: number, bg = '#0d0f0e'): Page {
+export function createPage(idGen: IdGen, name: string, w: number, h: number, bg = '#0d0f0e'): ElementPage {
   return { id: idGen.next('pg'), name, w, h, bg, elements: [] };
 }
 
@@ -19,6 +20,8 @@ export function createElement(idGen: IdGen, type: ElementType, geom: { x: number
     name: (overrides['name'] as string | undefined) ?? meta.defaultName,
     ...geom,
   };
+  // overrides 是动态表单用的松散记录，合并结果无法静态收敛 → 单层断言；
+  // 必填默认值完整性已由 ElementMeta<T> 在类型层兜住
   return { ...base, ...meta.defaults, ...overrides, type } as Element;
 }
 
@@ -26,34 +29,45 @@ export function findPage(doc: GameUIDoc, pageId: string): Page | undefined {
   return doc.pages.find((p) => p.id === pageId);
 }
 
+/** 元素视图读取（entity-native 页由投影提供） */
 export function findElement(doc: GameUIDoc, pageId: string, elId: string): Element | undefined {
-  return findPage(doc, pageId)?.elements.find((e) => e.id === elId);
+  const page = findPage(doc, pageId);
+  return page ? resolveElements(page).find((e) => e.id === elId) : undefined;
+}
+
+/**
+ * 元素写路径闸门：仅元素原生页允许改 elements。
+ * 实体原生页必须显式报错——静默 no-op 会把「写错页」变成看不见的数据丢失。
+ */
+function mapPageElements(
+  doc: GameUIDoc,
+  pageId: string,
+  fn: (els: Element[]) => Element[],
+): GameUIDoc {
+  const target = doc.pages.find((p) => p.id === pageId);
+  if (!target) return doc;
+  if (!isElementNative(target)) {
+    throw new Error(`Page ${pageId} is entity-native: convert to element page before editing elements`);
+  }
+  return {
+    ...doc,
+    pages: doc.pages.map((p) => (p.id === pageId ? { ...target, elements: fn(target.elements) } : p)),
+  };
 }
 
 /** 不可变更新元素属性（浅替换） */
 export function updateElement(doc: GameUIDoc, pageId: string, elId: string, patch: Partial<Element>): GameUIDoc {
-  return {
-    ...doc,
-    pages: doc.pages.map((p) =>
-      p.id === pageId
-        ? { ...p, elements: p.elements.map((e) => (e.id === elId ? ({ ...e, ...patch } as Element) : e)) }
-        : p,
-    ),
-  };
+  return mapPageElements(doc, pageId, (els) =>
+    els.map((e) => (e.id === elId ? ({ ...e, ...patch } as Element) : e)),
+  );
 }
 
 export function deleteElement(doc: GameUIDoc, pageId: string, elId: string): GameUIDoc {
-  return {
-    ...doc,
-    pages: doc.pages.map((p) => (p.id === pageId ? { ...p, elements: p.elements.filter((e) => e.id !== elId) } : p)),
-  };
+  return mapPageElements(doc, pageId, (els) => els.filter((e) => e.id !== elId));
 }
 
 export function appendElement(doc: GameUIDoc, pageId: string, el: Element): GameUIDoc {
-  return {
-    ...doc,
-    pages: doc.pages.map((p) => (p.id === pageId ? { ...p, elements: [...p.elements, el] } : p)),
-  };
+  return mapPageElements(doc, pageId, (els) => [...els, el]);
 }
 
 /* ── 组件（符号）操作 ── */
@@ -72,36 +86,31 @@ export function createComponentFrom(doc: GameUIDoc, pageId: string, elId: string
     // 模板 = 元素快照（去 componentId，几何与样式一并保留，几何作缺省尺寸）
     template: { ...el, id: `${componentId}-tpl`, componentId: undefined } as Element,
   };
-  const nextDoc: GameUIDoc = {
+  const withComponents: GameUIDoc = {
     ...doc,
     components: [...(doc.components ?? []), def],
-    pages: doc.pages.map((p) =>
-      p.id === pageId
-        ? {
-            ...p,
-            // 首个实例剥离样式字段（与 resetInstanceOverrides 同构），模板从第一天即可传播
-            elements: p.elements.map((e) =>
-              e.id === elId
-                ? ({
-                    id: el.id,
-                    type: el.type,
-                    name: el.name,
-                    x: el.x,
-                    y: el.y,
-                    w: el.w,
-                    h: el.h,
-                    componentId,
-                    ...(el.anchor ? { anchor: el.anchor } : {}),
-                    ...(el.interactions ? { interactions: el.interactions } : {}),
-                    ...(el.locked !== undefined ? { locked: el.locked } : {}),
-                    ...(el.visible !== undefined ? { visible: el.visible } : {}),
-                  } as Element)
-                : e,
-            ),
-          }
-        : p,
-    ),
   };
+  // 首个实例剥离样式字段（与 resetInstanceOverrides 同构），模板从第一天即可传播
+  const nextDoc = mapPageElements(withComponents, pageId, (els) =>
+    els.map((e) =>
+      e.id === elId
+        ? ({
+            id: el.id,
+            type: el.type,
+            name: el.name,
+            x: el.x,
+            y: el.y,
+            w: el.w,
+            h: el.h,
+            componentId,
+            ...(el.anchor ? { anchor: el.anchor } : {}),
+            ...(el.interactions ? { interactions: el.interactions } : {}),
+            ...(el.locked !== undefined ? { locked: el.locked } : {}),
+            ...(el.visible !== undefined ? { visible: el.visible } : {}),
+          } as Element)
+        : e,
+    ),
+  );
   return { doc: nextDoc, componentId };
 }
 
@@ -142,12 +151,7 @@ export function resetInstanceOverrides(doc: GameUIDoc, pageId: string, elId: str
   if (el.locked !== undefined) fresh.locked = el.locked;
   if (el.visible !== undefined) fresh.visible = el.visible;
   // 整体替换（updateElement 是浅合并，无法清除旧覆盖字段）
-  return {
-    ...doc,
-    pages: doc.pages.map((p) =>
-      p.id === pageId ? { ...p, elements: p.elements.map((e) => (e.id === elId ? fresh : e)) } : p,
-    ),
-  };
+  return mapPageElements(doc, pageId, (els) => els.map((e) => (e.id === elId ? fresh : e)));
 }
 
 /** 删除组件：全部实例先物化（不丢样式），再移除定义 */
@@ -176,10 +180,11 @@ export function createComponentInstance(idGen: IdGen, doc: GameUIDoc, componentI
   } as Element;
 }
 
-/** 返回元素（含 bounds）列表按绘制顺序（后画在上层） */
+/** 返回元素（含 bounds）列表按绘制顺序（后画在上层）；entity-native 页走投影视图 */
 export function hitTest(page: Page, x: number, y: number): Element | null {
-  for (let i = page.elements.length - 1; i >= 0; i--) {
-    const e = page.elements[i];
+  const els = resolveElements(page);
+  for (let i = els.length - 1; i >= 0; i--) {
+    const e = els[i];
     if (!e || e.visible === false || e.locked) continue;
     if (x >= e.x && x <= e.x + e.w && y >= e.y && y <= e.y + e.h) return e;
   }
@@ -188,18 +193,12 @@ export function hitTest(page: Page, x: number, y: number): Element | null {
 
 /** 序列化 / 反序列化（带版本校验与迁移钩子） */
 export function serialize(doc: GameUIDoc): string {
-  // element-native 页面的 entities 只是内存派生（零信息增量），永不写盘——
-  // 否则存量文档体积翻倍、git diff 全量爆炸。entities-native 页面序列化时剥离
-  // legacySource（带它即派生视图，半迁移状态也不落盘；事实以组件为准）。
+  // element-native 页面在类型层就不携带 entities（派生视图只在内存），因此这里只需处理
+  // entities-native 页面：剥离 legacySource（带它即派生视图，半迁移状态也不落盘，事实以组件为准）。
   const payload: GameUIDoc = {
     ...doc,
     pages: doc.pages.map((p) => {
-      if (p.entities === undefined) return p;
-      if (p.model !== 'entities') {
-        const rest = { ...p };
-        delete rest.entities;
-        return rest;
-      }
+      if (!isEntityNative(p)) return p;
       if (!p.entities.some((e) => e.legacySource !== undefined)) return p;
       return {
         ...p,
@@ -215,6 +214,32 @@ export function serialize(doc: GameUIDoc): string {
   return JSON.stringify(payload, null, 2);
 }
 
+/**
+ * 反序列化：外部/历史 JSON 的**唯一归一化入口**。
+ * - model:'entities' → EntityPage（实体事实源；内存中允许残留 legacySource，写盘时由 serialize 剥离）
+ * - 其余 → ElementPage（elements 事实源；丢弃可能残留的派生 entities）
+ * 归一化后 serialize 输出与旧文件字节级一致（model 字段缺省不写回）。
+ */
+function normalizePage(raw: Record<string, unknown>): Page {
+  const base = {
+    id: raw['id'] as string,
+    name: raw['name'] as string,
+    w: raw['w'] as number,
+    h: raw['h'] as number,
+    bg: raw['bg'] as string,
+  };
+  if (raw['model'] === 'entities') {
+    const entities = Array.isArray(raw['entities']) ? (raw['entities'] as EntityPage['entities']) : [];
+    const page: EntityPage = { ...base, model: 'entities', entities };
+    return page;
+  }
+  const elements = Array.isArray(raw['elements']) ? (raw['elements'] as ElementPage['elements']) : [];
+  const page: ElementPage = { ...base, elements };
+  // 旧文档若显式写了 model:'elements'，保留以维持字节级往返
+  if (raw['model'] === 'elements') page.model = 'elements';
+  return page;
+}
+
 export function deserialize(raw: string): GameUIDoc {
   const parsed = JSON.parse(raw) as Partial<GameUIDoc>;
   if (!parsed.pages || !Array.isArray(parsed.pages) || parsed.pages.length === 0) {
@@ -225,7 +250,7 @@ export function deserialize(raw: string): GameUIDoc {
   return {
     version: 1,
     name: parsed.name ?? 'Untitled',
-    pages: parsed.pages as Page[],
+    pages: parsed.pages.map((p) => normalizePage(p as unknown as Record<string, unknown>)),
     assets: parsed.assets ?? [],
     components: parsed.components,
     animations: parsed.animations,
