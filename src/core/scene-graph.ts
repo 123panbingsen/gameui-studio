@@ -13,7 +13,7 @@
  */
 import type { ButtonElement, ComponentBag, Entity, ElementType, EllipseElement, HotspotElement, ImageElement, Page, RectElement, TextElement } from './types';
 import { ELEMENT_META, ELEMENT_TAG, ELEMENT_TYPES, isElementNative, isElementType, isEntityNative } from './types';
-import type { BaseElement, DerivedEntity, Element } from './types';
+import type { BaseElement, DerivedEntity, Element, NativeEntity } from './types';
 /** 页面事实源谓词统一从 types 转出（防 === / !== 判据漂移） */
 export { isElementNative, isEntityNative };
 
@@ -146,6 +146,79 @@ export function hasEntityGraphBlockingIssues(entities: readonly Entity[]): boole
   return validateEntityGraph(entities).some(
     (issue) => issue.code === 'DUPLICATE_ID' || issue.code === 'PARENT_CYCLE',
   );
+}
+
+/* ── 层级重排（1.4.0 前置：order 是同父语义，不是全局下标） ── */
+
+/** 目标父不得是被移动子树内部的任何节点（自身也算）。
+ *  文档里已有环时返回 false（沿链有 guard 防死循环），交给 validateEntityGraph 报告。 */
+function isInsideMovedSubtree(
+  entities: readonly NativeEntity[],
+  candidateId: string,
+  moving: ReadonlySet<string>,
+): boolean {
+  const byId = new Map(entities.map((e) => [e.id, e]));
+  const guard = new Set<string>();
+  let cur = byId.get(candidateId);
+  while (cur) {
+    if (moving.has(cur.id)) return true;
+    if (guard.has(cur.id)) return false;
+    guard.add(cur.id);
+    cur = cur.parentId ? byId.get(cur.parentId) : undefined;
+  }
+  return false;
+}
+
+/**
+ * 把 ids 指向的实体重挂到 parentId 下并插入指定位置（不可变，返回新数组）：
+ * - 拒绝把父实体拖进自己的子树（含自身）：否则本函数会亲手造出 validateEntityGraph 刚学会检测的环
+ * - movers 保持源数组相对顺序；全局数组在目标兄弟位整段 splice，不分组重建
+ * - insertIndex 越界钳制到 [0, siblings.length]；空组落到父实体之后
+ * - 返回后同父 order 连续 0..n，数组自身顺序即投影顺序（resolveElements 走数组序）
+ */
+export function reparentEntities(
+  entities: readonly NativeEntity[],
+  ids: readonly string[],
+  parentId: string | null,
+  insertIndex: number,
+): NativeEntity[] {
+  const moving = new Set(ids);
+  if (parentId !== null && isInsideMovedSubtree(entities, parentId, moving)) {
+    throw new Error(`Cannot reparent entity under ${parentId}: target is inside the moved subtree`);
+  }
+
+  const movers = entities
+    .filter((e) => moving.has(e.id))
+    .map((e) => ({ ...e, parentId: parentId ?? undefined }));
+  const rest = entities.filter((e) => !moving.has(e.id));
+
+  const siblings = rest.filter((e) => (e.parentId ?? null) === parentId);
+  const clamped = Math.max(0, Math.min(insertIndex, siblings.length));
+  const anchor =
+    clamped < siblings.length
+      ? rest.indexOf(siblings[clamped]!)
+      : siblings.length > 0
+        ? rest.indexOf(siblings[siblings.length - 1]!) + 1
+        : parentId
+          ? rest.findIndex((e) => e.id === parentId) + 1
+          : rest.length;
+
+  return renumberSiblingOrders([...rest.slice(0, anchor), ...movers, ...rest.slice(anchor)]);
+}
+
+/**
+ * 只重写 order（同父 0 起连续），**绝不改变 entities 数组自身的顺序**：
+ * resolveElements 是 src.map(entityToElement)，数组序就是渲染/导出序；
+ * 重排数组会让投影顺序与 order 出现两套语义。无变化返回原对象，保住下游 memo 身份。
+ */
+export function renumberSiblingOrders(entities: readonly NativeEntity[]): NativeEntity[] {
+  const counters = new Map<string, number>();
+  return entities.map((entity) => {
+    const key = entity.parentId ?? '__root__';
+    const order = counters.get(key) ?? 0;
+    counters.set(key, order + 1);
+    return entity.order === order ? entity : { ...entity, order };
+  });
 }
 
 /** 实体溯源标签（预建共享，10k 实体不再各造数组）；tags[0] 为命名空间标记。

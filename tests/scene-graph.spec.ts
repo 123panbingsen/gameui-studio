@@ -22,6 +22,8 @@ import {
   validateEntityGraph,
   hasEntityGraphBlockingIssues,
   rootsOf,
+  reparentEntities,
+  renumberSiblingOrders,
 } from '../src/core/scene-graph';
 import { getExporters, registerBuiltins } from '../src/exporters/index';
 
@@ -235,6 +237,106 @@ describe('validateEntityGraph（1.4.0 前置：成环检测上移 core）', () =
     const cycles = validateEntityGraph(ents).filter((i) => i.code === 'PARENT_CYCLE');
     expect(cycles).toHaveLength(1);
     expect(cycles[0]?.message).toContain('a -> b -> c -> a');
+  });
+});
+
+describe('reparentEntities / renumberSiblingOrders（1.4.0 前置：同父 order 语义）', () => {
+  const tree = (): NativeEntity[] => [
+    native('a', { order: 0 }),
+    native('b', { order: 1 }),
+    native('c', { order: 2 }),
+  ];
+
+  it('插入根级中间：目标父 siblings 重编号 0..n，数组序即投影序', () => {
+    const next = reparentEntities([...tree(), native('d')], ['d'], null, 1);
+    expect(next.map((e) => e.id)).toEqual(['a', 'd', 'b', 'c']);
+    expect(childrenOf(next, null).map((e) => e.order)).toEqual([0, 1, 2, 3]);
+  });
+
+  it('跨父移动：源组与目标组各自从 0 重编号', () => {
+    const ents = [
+      native('p1'),
+      native('x', { parentId: 'p1', order: 0 }),
+      native('y', { parentId: 'p1', order: 1 }),
+      native('p2'),
+      native('z', { parentId: 'p2', order: 0 }),
+    ];
+    const next = reparentEntities(ents, ['x'], 'p2', 0);
+    expect(next.map((e) => e.id)).toEqual(['p1', 'y', 'p2', 'x', 'z']);
+    expect(childrenOf(next, 'p1').map((e) => [e.id, e.order])).toEqual([['y', 0]]);
+    expect(childrenOf(next, 'p2').map((e) => [e.id, e.order])).toEqual([['x', 0], ['z', 1]]);
+  });
+
+  it('insertIndex 越界钳制到 [0, siblings.length]', () => {
+    const head = reparentEntities(tree(), ['c'], null, -5);
+    expect(childrenOf(head, null).map((e) => e.id)).toEqual(['c', 'a', 'b']);
+    const tail = reparentEntities(tree(), ['a'], null, 99);
+    expect(childrenOf(tail, null).map((e) => e.id)).toEqual(['b', 'c', 'a']);
+  });
+
+  it('多选移动保持源数组相对顺序（与 ids 传参顺序无关）', () => {
+    const next = reparentEntities(tree(), ['c', 'a'], null, 0);
+    expect(childrenOf(next, null).map((e) => e.id)).toEqual(['a', 'c', 'b']);
+  });
+
+  it('同父内移动 = 重排序，不产生重复条目', () => {
+    const next = reparentEntities(tree(), ['b'], null, 0);
+    expect(childrenOf(next, null).map((e) => e.id)).toEqual(['b', 'a', 'c']);
+    expect(next).toHaveLength(3);
+  });
+
+  it('renumberSiblingOrders：只重写 order，数组顺序不变（同父按数组位置 0..n）', () => {
+    const ents = [
+      native('p'),
+      native('b', { parentId: 'p', order: 5 }),
+      native('a', { parentId: 'p', order: 2 }),
+      native('r2', { order: 7 }),
+      native('r1', { order: 1 }),
+    ];
+    const next = renumberSiblingOrders(ents);
+    expect(next.map((e) => e.id)).toEqual(['p', 'b', 'a', 'r2', 'r1']);
+    expect(next.map((e) => e.order)).toEqual([0, 0, 1, 1, 2]);
+    expect(childrenOf(next, 'p').map((e) => [e.id, e.order])).toEqual([['b', 0], ['a', 1]]);
+    expect(childrenOf(next, null).map((e) => [e.id, e.order])).toEqual([['p', 0], ['r2', 1], ['r1', 2]]);
+  });
+
+  it('renumberSiblingOrders：order 未变化时返回原对象引用（不击穿 memo）', () => {
+    const a = native('a', { order: 0 });
+    const b = native('b', { order: 1 });
+    const next = renumberSiblingOrders([a, b]);
+    expect(next[0]).toBe(a);
+    expect(next[1]).toBe(b);
+  });
+
+  it('拒绝把父实体拖进自身或其子孙（reparent 不造环）', () => {
+    const ents = [
+      native('root'),
+      native('child', { parentId: 'root' }),
+      native('grand', { parentId: 'child' }),
+      native('other'),
+    ];
+    expect(() => reparentEntities(ents, ['root'], 'root', 0)).toThrow(/inside the moved subtree/);
+    expect(() => reparentEntities(ents, ['root'], 'grand', 0)).toThrow(/inside the moved subtree/);
+    expect(() => reparentEntities(ents, ['child', 'grand'], 'grand', 0)).toThrow(/inside the moved subtree/);
+    // 合法方向：整棵子树拖进无关节点
+    expect(() => reparentEntities(ents, ['root'], 'other', 0)).not.toThrow();
+  });
+
+  it('回归锁：reparent 后 resolveElements 的 id 序列 = 数组顺序（不是 order 字段）', () => {
+    const rect = (id: string): NativeEntity =>
+      native(id, {
+        components: {
+          transform: { x: 0, y: 0, w: 10, h: 10, rotation: 0, scaleX: 1, scaleY: 1 },
+          shape: { shape: 'rect', fill: '#000', radius: 0 },
+        },
+      });
+    const entities = [rect('r1'), rect('r2'), rect('r3')];
+    const page: EntityPage = { id: 'p', name: 'P', w: 100, h: 100, bg: '#000', model: 'entities', entities };
+    expect(resolveElements(page).map((e) => e.id)).toEqual(['r1', 'r2', 'r3']);
+
+    const moved = reparentEntities(entities, ['r3'], null, 0);
+    const nextPage: EntityPage = { ...page, entities: moved };
+    expect(resolveElements(nextPage).map((e) => e.id)).toEqual(['r3', 'r1', 'r2']);
   });
 });
 

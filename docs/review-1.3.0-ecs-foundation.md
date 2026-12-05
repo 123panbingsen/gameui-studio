@@ -199,10 +199,12 @@ perf: avg 1.334 ms/帧 @10k 实体（p95 3.14，峰值堆 43.6 MB；三轮 1.123
 ## 1.4.0 开工前置（5.5 明确只盯三件）
 
 1. **Page 判别联合**（双写变编译错误）
-2. **IR 父子成环检测上移 core**
-3. **reparent 按父分组重编号 order**
+2. **IR 父子成环检测上移 core**（IR 只做 issue 码映射，判定唯一事实源在 `validateEntityGraph`）
+3. **reparent 按父分组重编号 order**（同父 0..n；**round 2 修订**：只重写字段，绝不重排 entities 数组——resolveElements 走数组序，数组序即渲染/导出序；reparent 拒绝拖进自身子孙）
 
 前两件未落地前，systems 不开始写。
+
+**记入 1.4.0 DoD（单独 PR，不塞进本轮）**：parentId 成为真语义后，`resolveElements` 的投影应从「裸数组序」改为「树序」——`rootsOf` → `childrenOf` 深度优先输出，让元素视图与实体层级同构，消除「数组序 / order」两套次序语义并存的最后窗口。
 
 ## 1.4.0 perf 对照项（本轮登记，不改代码）
 
