@@ -13,7 +13,7 @@
  */
 import type { ButtonElement, ComponentBag, Entity, ElementType, EllipseElement, HotspotElement, ImageElement, Page, RectElement, TextElement } from './types';
 import { ELEMENT_META, ELEMENT_TAG, ELEMENT_TYPES, isElementNative, isElementType, isEntityNative } from './types';
-import type { BaseElement, DerivedEntity, Element } from './types';
+import type { BaseElement, DerivedEntity, Element, NativeEntity } from './types';
 /** 页面事实源谓词统一从 types 转出（防 === / !== 判据漂移） */
 export { isElementNative, isEntityNative };
 
@@ -146,6 +146,72 @@ export function hasEntityGraphBlockingIssues(entities: readonly Entity[]): boole
   return validateEntityGraph(entities).some(
     (issue) => issue.code === 'DUPLICATE_ID' || issue.code === 'PARENT_CYCLE',
   );
+}
+
+/* ── 层级重排（1.4.0 前置：order 是同父语义，不是全局下标） ── */
+
+/**
+ * 把 ids 指向的实体重挂到 parentId 下并插入指定位置（不可变，返回新数组）：
+ * - moving 保持源数组相对顺序（多选拖拽的视觉顺序不因 ids 顺序抖动）
+ * - 目标父的 siblings 插入后立即重编号 0..n，源父的缺口由 renumberSiblingOrders 收拢
+ * - insertIndex 越界自动钳制到 [0, siblings.length]
+ * 注意：本函数不做环检测，调用方改动 parentId 后必须用 validateEntityGraph 过闸。
+ */
+export function reparentEntities(
+  entities: readonly NativeEntity[],
+  ids: readonly string[],
+  parentId: string | null,
+  insertIndex: number,
+): NativeEntity[] {
+  const movingIds = new Set(ids);
+  const moving = entities.filter((e) => movingIds.has(e.id));
+  const staying = entities.filter((e) => !movingIds.has(e.id));
+
+  const targetParentId = parentId ?? undefined;
+
+  const nextMoving = moving.map((entity) => ({
+    ...entity,
+    parentId: targetParentId,
+  }));
+
+  const siblings = staying.filter((e) => (e.parentId ?? null) === parentId);
+  const nonSiblings = staying.filter((e) => (e.parentId ?? null) !== parentId);
+
+  const clampedIndex = Math.max(0, Math.min(insertIndex, siblings.length));
+  const nextSiblings = [
+    ...siblings.slice(0, clampedIndex),
+    ...nextMoving,
+    ...siblings.slice(clampedIndex),
+  ].map((entity, order) => ({ ...entity, order }));
+
+  return renumberSiblingOrders([...nonSiblings, ...nextSiblings]);
+}
+
+/**
+ * 同父分组重编号：每组按现有 order 排序后写 0..n。
+ * 组间顺序取各组首个实体在数组中的出现顺序（保守实现，先锁语义；
+ * 若后续需要全局数组顺序稳定，可再加 indexById 做二级排序）。
+ */
+export function renumberSiblingOrders(entities: readonly NativeEntity[]): NativeEntity[] {
+  const groups = new Map<string, NativeEntity[]>();
+
+  for (const entity of entities) {
+    const key = entity.parentId ?? '__root__';
+    const group = groups.get(key);
+    if (group) group.push(entity);
+    else groups.set(key, [entity]);
+  }
+
+  const result: NativeEntity[] = [];
+
+  for (const group of groups.values()) {
+    const sorted = [...group].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    sorted.forEach((entity, order) => {
+      result.push({ ...entity, order });
+    });
+  }
+
+  return result;
 }
 
 /** 实体溯源标签（预建共享，10k 实体不再各造数组）；tags[0] 为命名空间标记。
