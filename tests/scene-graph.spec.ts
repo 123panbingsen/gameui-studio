@@ -19,6 +19,8 @@ import {
   sourceElementType,
   projectionLoss,
   isEntityNative,
+  validateEntityGraph,
+  hasEntityGraphBlockingIssues,
 } from '../src/core/scene-graph';
 import { getExporters, registerBuiltins } from '../src/exporters/index';
 
@@ -178,6 +180,38 @@ describe('elementToEntity（评审修订后映射）', () => {
     ]);
     expect(ents.map((e) => e.order)).toEqual([0, 1, 2]);
     expect(ents.map((e) => e.id)).toEqual(ents.map((e) => e.id));
+  });
+});
+
+describe('validateEntityGraph（1.4.0 前置：成环检测上移 core）', () => {
+  it('合法树无问题、不阻塞', () => {
+    const ents = [entity('root'), entity('a', { parentId: 'root' }), entity('b', { parentId: 'root' })];
+    expect(validateEntityGraph(ents)).toEqual([]);
+    expect(hasEntityGraphBlockingIssues(ents)).toBe(false);
+  });
+
+  it('重复 id 报 DUPLICATE_ID（阻塞）', () => {
+    const ents = [entity('a'), entity('a')];
+    expect(validateEntityGraph(ents).map((i) => i.code)).toContain('DUPLICATE_ID');
+    expect(hasEntityGraphBlockingIssues(ents)).toBe(true);
+  });
+
+  it('缺失父报 MISSING_PARENT（仅告警，不阻塞）', () => {
+    const ents = [entity('child', { parentId: 'missing' })];
+    expect(validateEntityGraph(ents)).toEqual([
+      expect.objectContaining({ code: 'MISSING_PARENT', entityId: 'child' }),
+    ]);
+    expect(hasEntityGraphBlockingIssues(ents)).toBe(false);
+  });
+
+  it('三节点环报 PARENT_CYCLE（阻塞）', () => {
+    const ents = [entity('a', { parentId: 'b' }), entity('b', { parentId: 'c' }), entity('c', { parentId: 'a' })];
+    expect(validateEntityGraph(ents).map((i) => i.code)).toContain('PARENT_CYCLE');
+    expect(hasEntityGraphBlockingIssues(ents)).toBe(true);
+  });
+
+  it('自指环（parentId === id）同样报 PARENT_CYCLE', () => {
+    expect(validateEntityGraph([entity('a', { parentId: 'a' })]).map((i) => i.code)).toContain('PARENT_CYCLE');
   });
 });
 

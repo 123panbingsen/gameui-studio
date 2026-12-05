@@ -59,6 +59,76 @@ export function findEntity(entities: readonly Entity[], id: string): Entity | un
   return entities.find((e) => e.id === id);
 }
 
+/* ── 图完整性校验（1.4.0 前置：系统启动闸门） ── */
+
+export type GraphIssueCode = 'DUPLICATE_ID' | 'MISSING_PARENT' | 'PARENT_CYCLE';
+
+export interface GraphIssue {
+  code: GraphIssueCode;
+  entityId: string;
+  message: string;
+}
+
+/**
+ * 校验实体图的引用完整性（纯函数，不修改输入）：
+ * - DUPLICATE_ID：同 id 出现多次（byId 以最后一次为准，行为确定）
+ * - MISSING_PARENT：parentId 指向不存在的实体
+ * - PARENT_CYCLE：沿 parentId 上溯回到已访问节点
+ * transformSystem 等层级系统运行前必须先过这道闸，否则可能死循环。
+ */
+export function validateEntityGraph(entities: readonly Entity[]): GraphIssue[] {
+  const issues: GraphIssue[] = [];
+  const byId = new Map<string, Entity>();
+
+  for (const entity of entities) {
+    if (byId.has(entity.id)) {
+      issues.push({
+        code: 'DUPLICATE_ID',
+        entityId: entity.id,
+        message: `Duplicate entity id: ${entity.id}`,
+      });
+    }
+    byId.set(entity.id, entity);
+  }
+
+  for (const entity of entities) {
+    if (entity.parentId && !byId.has(entity.parentId)) {
+      issues.push({
+        code: 'MISSING_PARENT',
+        entityId: entity.id,
+        message: `Entity ${entity.id} references missing parent ${entity.parentId}`,
+      });
+    }
+  }
+
+  for (const entity of entities) {
+    const seen = new Set<string>();
+    let current: Entity | undefined = entity;
+
+    while (current?.parentId) {
+      if (seen.has(current.parentId)) {
+        issues.push({
+          code: 'PARENT_CYCLE',
+          entityId: entity.id,
+          message: `Parent cycle detected from entity ${entity.id}`,
+        });
+        break;
+      }
+      seen.add(current.id);
+      current = byId.get(current.parentId);
+    }
+  }
+
+  return issues;
+}
+
+/** 阻塞级问题（DUPLICATE_ID / PARENT_CYCLE）：存在即禁止启动系统；MISSING_PARENT 仅告警 */
+export function hasEntityGraphBlockingIssues(entities: readonly Entity[]): boolean {
+  return validateEntityGraph(entities).some(
+    (issue) => issue.code === 'DUPLICATE_ID' || issue.code === 'PARENT_CYCLE',
+  );
+}
+
 /** 实体溯源标签（预建共享，10k 实体不再各造数组）；tags[0] 为命名空间标记。
  *  由 ELEMENT_TYPES 派生：新增控件类型时这里自动跟上，不会静默漏项 */
 const TAGS_BY_TYPE: Record<ElementType, readonly string[]> = Object.freeze(
