@@ -150,12 +150,31 @@ export function hasEntityGraphBlockingIssues(entities: readonly Entity[]): boole
 
 /* ── 层级重排（1.4.0 前置：order 是同父语义，不是全局下标） ── */
 
+/** 目标父不得是被移动子树内部的任何节点（自身也算）。
+ *  文档里已有环时返回 false（沿链有 guard 防死循环），交给 validateEntityGraph 报告。 */
+function isInsideMovedSubtree(
+  entities: readonly NativeEntity[],
+  candidateId: string,
+  moving: ReadonlySet<string>,
+): boolean {
+  const byId = new Map(entities.map((e) => [e.id, e]));
+  const guard = new Set<string>();
+  let cur = byId.get(candidateId);
+  while (cur) {
+    if (moving.has(cur.id)) return true;
+    if (guard.has(cur.id)) return false;
+    guard.add(cur.id);
+    cur = cur.parentId ? byId.get(cur.parentId) : undefined;
+  }
+  return false;
+}
+
 /**
  * 把 ids 指向的实体重挂到 parentId 下并插入指定位置（不可变，返回新数组）：
- * - moving 保持源数组相对顺序（多选拖拽的视觉顺序不因 ids 顺序抖动）
- * - 目标父的 siblings 插入后立即重编号 0..n，源父的缺口由 renumberSiblingOrders 收拢
- * - insertIndex 越界自动钳制到 [0, siblings.length]
- * 注意：本函数不做环检测，调用方改动 parentId 后必须用 validateEntityGraph 过闸。
+ * - 拒绝把父实体拖进自己的子树（含自身）：否则本函数会亲手造出 validateEntityGraph 刚学会检测的环
+ * - movers 保持源数组相对顺序；全局数组在目标兄弟位整段 splice，不分组重建
+ * - insertIndex 越界钳制到 [0, siblings.length]；空组落到父实体之后
+ * - 返回后同父 order 连续 0..n，数组自身顺序即投影顺序（resolveElements 走数组序）
  */
 export function reparentEntities(
   entities: readonly NativeEntity[],
@@ -163,55 +182,43 @@ export function reparentEntities(
   parentId: string | null,
   insertIndex: number,
 ): NativeEntity[] {
-  const movingIds = new Set(ids);
-  const moving = entities.filter((e) => movingIds.has(e.id));
-  const staying = entities.filter((e) => !movingIds.has(e.id));
+  const moving = new Set(ids);
+  if (parentId !== null && isInsideMovedSubtree(entities, parentId, moving)) {
+    throw new Error(`Cannot reparent entity under ${parentId}: target is inside the moved subtree`);
+  }
 
-  const targetParentId = parentId ?? undefined;
+  const movers = entities
+    .filter((e) => moving.has(e.id))
+    .map((e) => ({ ...e, parentId: parentId ?? undefined }));
+  const rest = entities.filter((e) => !moving.has(e.id));
 
-  const nextMoving = moving.map((entity) => ({
-    ...entity,
-    parentId: targetParentId,
-  }));
+  const siblings = rest.filter((e) => (e.parentId ?? null) === parentId);
+  const clamped = Math.max(0, Math.min(insertIndex, siblings.length));
+  const anchor =
+    clamped < siblings.length
+      ? rest.indexOf(siblings[clamped]!)
+      : siblings.length > 0
+        ? rest.indexOf(siblings[siblings.length - 1]!) + 1
+        : parentId
+          ? rest.findIndex((e) => e.id === parentId) + 1
+          : rest.length;
 
-  const siblings = staying.filter((e) => (e.parentId ?? null) === parentId);
-  const nonSiblings = staying.filter((e) => (e.parentId ?? null) !== parentId);
-
-  const clampedIndex = Math.max(0, Math.min(insertIndex, siblings.length));
-  const nextSiblings = [
-    ...siblings.slice(0, clampedIndex),
-    ...nextMoving,
-    ...siblings.slice(clampedIndex),
-  ].map((entity, order) => ({ ...entity, order }));
-
-  return renumberSiblingOrders([...nonSiblings, ...nextSiblings]);
+  return renumberSiblingOrders([...rest.slice(0, anchor), ...movers, ...rest.slice(anchor)]);
 }
 
 /**
- * 同父分组重编号：每组按现有 order 排序后写 0..n。
- * 组间顺序取各组首个实体在数组中的出现顺序（保守实现，先锁语义；
- * 若后续需要全局数组顺序稳定，可再加 indexById 做二级排序）。
+ * 只重写 order（同父 0 起连续），**绝不改变 entities 数组自身的顺序**：
+ * resolveElements 是 src.map(entityToElement)，数组序就是渲染/导出序；
+ * 重排数组会让投影顺序与 order 出现两套语义。无变化返回原对象，保住下游 memo 身份。
  */
 export function renumberSiblingOrders(entities: readonly NativeEntity[]): NativeEntity[] {
-  const groups = new Map<string, NativeEntity[]>();
-
-  for (const entity of entities) {
+  const counters = new Map<string, number>();
+  return entities.map((entity) => {
     const key = entity.parentId ?? '__root__';
-    const group = groups.get(key);
-    if (group) group.push(entity);
-    else groups.set(key, [entity]);
-  }
-
-  const result: NativeEntity[] = [];
-
-  for (const group of groups.values()) {
-    const sorted = [...group].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-    sorted.forEach((entity, order) => {
-      result.push({ ...entity, order });
-    });
-  }
-
-  return result;
+    const order = counters.get(key) ?? 0;
+    counters.set(key, order + 1);
+    return entity.order === order ? entity : { ...entity, order };
+  });
 }
 
 /** 实体溯源标签（预建共享，10k 实体不再各造数组）；tags[0] 为命名空间标记。

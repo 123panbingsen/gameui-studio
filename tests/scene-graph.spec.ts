@@ -247,9 +247,9 @@ describe('reparentEntities / renumberSiblingOrders（1.4.0 前置：同父 order
     native('c', { order: 2 }),
   ];
 
-  it('插入根级中间：目标父 siblings 重编号 0..n', () => {
+  it('插入根级中间：目标父 siblings 重编号 0..n，数组序即投影序', () => {
     const next = reparentEntities([...tree(), native('d')], ['d'], null, 1);
-    expect(childrenOf(next, null).map((e) => e.id)).toEqual(['a', 'd', 'b', 'c']);
+    expect(next.map((e) => e.id)).toEqual(['a', 'd', 'b', 'c']);
     expect(childrenOf(next, null).map((e) => e.order)).toEqual([0, 1, 2, 3]);
   });
 
@@ -262,6 +262,7 @@ describe('reparentEntities / renumberSiblingOrders（1.4.0 前置：同父 order
       native('z', { parentId: 'p2', order: 0 }),
     ];
     const next = reparentEntities(ents, ['x'], 'p2', 0);
+    expect(next.map((e) => e.id)).toEqual(['p1', 'y', 'p2', 'x', 'z']);
     expect(childrenOf(next, 'p1').map((e) => [e.id, e.order])).toEqual([['y', 0]]);
     expect(childrenOf(next, 'p2').map((e) => [e.id, e.order])).toEqual([['x', 0], ['z', 1]]);
   });
@@ -284,16 +285,58 @@ describe('reparentEntities / renumberSiblingOrders（1.4.0 前置：同父 order
     expect(next).toHaveLength(3);
   });
 
-  it('renumberSiblingOrders：按父分组独立编号，组内按 order 排序', () => {
+  it('renumberSiblingOrders：只重写 order，数组顺序不变（同父按数组位置 0..n）', () => {
     const ents = [
+      native('p'),
       native('b', { parentId: 'p', order: 5 }),
       native('a', { parentId: 'p', order: 2 }),
       native('r2', { order: 7 }),
       native('r1', { order: 1 }),
     ];
     const next = renumberSiblingOrders(ents);
-    expect(childrenOf(next, 'p').map((e) => [e.id, e.order])).toEqual([['a', 0], ['b', 1]]);
-    expect(childrenOf(next, null).map((e) => [e.id, e.order])).toEqual([['r1', 0], ['r2', 1]]);
+    expect(next.map((e) => e.id)).toEqual(['p', 'b', 'a', 'r2', 'r1']);
+    expect(next.map((e) => e.order)).toEqual([0, 0, 1, 1, 2]);
+    expect(childrenOf(next, 'p').map((e) => [e.id, e.order])).toEqual([['b', 0], ['a', 1]]);
+    expect(childrenOf(next, null).map((e) => [e.id, e.order])).toEqual([['p', 0], ['r2', 1], ['r1', 2]]);
+  });
+
+  it('renumberSiblingOrders：order 未变化时返回原对象引用（不击穿 memo）', () => {
+    const a = native('a', { order: 0 });
+    const b = native('b', { order: 1 });
+    const next = renumberSiblingOrders([a, b]);
+    expect(next[0]).toBe(a);
+    expect(next[1]).toBe(b);
+  });
+
+  it('拒绝把父实体拖进自身或其子孙（reparent 不造环）', () => {
+    const ents = [
+      native('root'),
+      native('child', { parentId: 'root' }),
+      native('grand', { parentId: 'child' }),
+      native('other'),
+    ];
+    expect(() => reparentEntities(ents, ['root'], 'root', 0)).toThrow(/inside the moved subtree/);
+    expect(() => reparentEntities(ents, ['root'], 'grand', 0)).toThrow(/inside the moved subtree/);
+    expect(() => reparentEntities(ents, ['child', 'grand'], 'grand', 0)).toThrow(/inside the moved subtree/);
+    // 合法方向：整棵子树拖进无关节点
+    expect(() => reparentEntities(ents, ['root'], 'other', 0)).not.toThrow();
+  });
+
+  it('回归锁：reparent 后 resolveElements 的 id 序列 = 数组顺序（不是 order 字段）', () => {
+    const rect = (id: string): NativeEntity =>
+      native(id, {
+        components: {
+          transform: { x: 0, y: 0, w: 10, h: 10, rotation: 0, scaleX: 1, scaleY: 1 },
+          shape: { shape: 'rect', fill: '#000', radius: 0 },
+        },
+      });
+    const entities = [rect('r1'), rect('r2'), rect('r3')];
+    const page: EntityPage = { id: 'p', name: 'P', w: 100, h: 100, bg: '#000', model: 'entities', entities };
+    expect(resolveElements(page).map((e) => e.id)).toEqual(['r1', 'r2', 'r3']);
+
+    const moved = reparentEntities(entities, ['r3'], null, 0);
+    const nextPage: EntityPage = { ...page, entities: moved };
+    expect(resolveElements(nextPage).map((e) => e.id)).toEqual(['r3', 'r1', 'r2']);
   });
 });
 
