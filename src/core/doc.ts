@@ -188,7 +188,31 @@ export function hitTest(page: Page, x: number, y: number): Element | null {
 
 /** 序列化 / 反序列化（带版本校验与迁移钩子） */
 export function serialize(doc: GameUIDoc): string {
-  return JSON.stringify(doc, null, 2);
+  // element-native 页面的 entities 只是内存派生（零信息增量），永不写盘——
+  // 否则存量文档体积翻倍、git diff 全量爆炸。entities-native 页面序列化时剥离
+  // legacySource（带它即派生视图，半迁移状态也不落盘；事实以组件为准）。
+  const payload: GameUIDoc = {
+    ...doc,
+    pages: doc.pages.map((p) => {
+      if (p.entities === undefined) return p;
+      if (p.model !== 'entities') {
+        const rest = { ...p };
+        delete rest.entities;
+        return rest;
+      }
+      if (!p.entities.some((e) => e.legacySource !== undefined)) return p;
+      return {
+        ...p,
+        entities: p.entities.map((e) => {
+          if (e.legacySource === undefined) return e;
+          const copy = { ...e };
+          delete copy.legacySource;
+          return copy;
+        }),
+      };
+    }),
+  };
+  return JSON.stringify(payload, null, 2);
 }
 
 export function deserialize(raw: string): GameUIDoc {
@@ -204,6 +228,7 @@ export function deserialize(raw: string): GameUIDoc {
     pages: parsed.pages as Page[],
     assets: parsed.assets ?? [],
     components: parsed.components,
+    animations: parsed.animations,
   };
 }
 

@@ -1,6 +1,6 @@
 {
   "name": "gameui-studio",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Open-source AI-native game UI design studio — canvas editor with multi-engine export (Unity uGUI / Cocos / Godot / Flutter / SwiftUI / Web) and MCP integration.",
   "type": "module",
   "license": "MIT",
@@ -29,6 +29,7 @@
     "format": "prettier --write \"src/**/*.{ts,css,html}\"",
     "typecheck": "tsc --noEmit",
     "e2e": "node tests/e2e.mjs",
+    "perf": "esbuild scripts/perf-baseline.ts --bundle --platform=node --format=esm --outfile=.runtime/perf-baseline.mjs && node .runtime/perf-baseline.mjs",
     "build:mcp": "esbuild bin/gameui-mcp.ts --bundle --platform=node --target=node18 --format=esm --outfile=dist-node/gameui-mcp.mjs",
     "mcp": "node dist-node/gameui-mcp.mjs",
     "mcp:selftest": "node dist-node/gameui-mcp.mjs --self-test"

@@ -1,13 +1,26 @@
 import { describe, it, expect } from 'vitest';
 import { IdGen } from '../src/core/id';
 import { createDemoDoc, createElement, updateElement, deleteElement, hitTest, serialize, deserialize, findPage } from '../src/core/doc';
-import type { GameUIDoc } from '../src/core/types';
+import type { ElementMeta, GameUIDoc } from '../src/core/types';
+import { ELEMENT_META, ELEMENT_TYPES } from '../src/core/types';
 
 function demo(): GameUIDoc {
   return createDemoDoc(new IdGen(() => 0.42));
 }
 
 describe('doc', () => {
+  it('ELEMENT_META 泛型闸门：控件新增必填字段而漏配默认值必须编译失败', () => {
+    // 正向：七种控件都满足 ElementMeta<T>['defaults'] 约束（编译通过即证明 defaults 完整）
+    for (const t of ELEMENT_TYPES) {
+      expect(ELEMENT_META[t].defaults).toBeTypeOf('object');
+      expect(ELEMENT_META[t].defaultName.length).toBeGreaterThan(0);
+    }
+    // 反向：rect 的 defaults 缺必填 radius 会被类型拒绝
+    // @ts-expect-error 缺少 radius 必须编译失败（schema 单一事实源护栏）
+    const badRect: ElementMeta<'rect'> = { defaultName: 'x', icon: 'x', defaults: { fill: '#fff' } };
+    void badRect;
+  });
+
   it('createDemoDoc 结构完整且确定性', () => {
     const a = demo();
     const b = demo();
@@ -59,7 +72,12 @@ describe('doc', () => {
   it('serialize/deserialize 往返无损', () => {
     const doc = demo();
     const round = deserialize(serialize(doc));
-    expect(round).toEqual(doc);
+    // 1.3.0 评审决策 2：element-native 页面不派生实体到文档对象（resolveEntities 按需 memo 派生）
+    expect(round.pages[0]!.entities).toBeUndefined();
+    const round2 = deserialize(serialize(round));
+    expect(round2).toEqual(round);
+    // 序列化字节级稳定（评审必改①：存量文档保存后 git diff 不受影响）
+    expect(serialize(round)).toBe(serialize(doc));
   });
 
   it('deserialize 拒绝无效输入', () => {

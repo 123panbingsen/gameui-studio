@@ -22,7 +22,7 @@ import {
   deleteComponent,
   createComponentInstance,
 } from '../core/doc';
-import { resolvePage, resolveElement, instancesOfComponent } from '../core/resolve';
+import { resolvePage, instancesOfComponent } from '../core/resolve';
 import type { ComponentDef } from '../core/types';
 import { alignPatches, distributePatches, reorder, reorderByIds, boundsOf } from '../core/arrange';
 import type { AlignMode, ZAction } from '../core/arrange';
@@ -127,10 +127,19 @@ export class EditorStore {
 
   /* ── 查询 ── */
   /** 渲染/导出/面板消费的页：组件实例已物化（模板样式合并入实例覆盖） */
+  /** 解析页缓存：resolvePage 对含组件实例的页每次产出新 elements 数组，
+   *  不缓存会击穿下游所有基于数组身份的 memo（如 scene-graph 的实体派生缓存）。
+   *  键为 doc/pageId 身份——store 变更一律经 mutate() 换 doc 引用，天然失效。 */
+  private resolvedPageCache: { doc: GameUIDoc; pageId: string; page: Page } | null = null;
+
   get page(): Page {
+    const c = this.resolvedPageCache;
+    if (c && c.doc === this.doc && c.pageId === this.currentPageId) return c.page;
     const p = findPage(this.doc, this.currentPageId);
     if (!p) throw new Error('currentPageId invalid');
-    return resolvePage(p, this.doc.components);
+    const resolved = resolvePage(p, this.doc.components);
+    this.resolvedPageCache = { doc: this.doc, pageId: this.currentPageId, page: resolved };
+    return resolved;
   }
 
   /** 原始页（未解析）— 编辑落盘、序列化用 */

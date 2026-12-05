@@ -12,7 +12,7 @@ import {
 } from '../src/core/doc';
 import { resolveElement, resolvePage, instancesOfComponent, instanceOverrides } from '../src/core/resolve';
 import { serialize, deserialize } from '../src/core/doc';
-import type { GameUIDoc, Element, ComponentDef } from '../src/core/types';
+import type { GameUIDoc, Element } from '../src/core/types';
 
 function build(): { doc: GameUIDoc; pageId: string; elId: string } {
   const g = new IdGen(() => 0.7);

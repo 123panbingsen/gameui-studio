@@ -1,0 +1,655 @@
+﻿/**
+ * 实体-组件场景图测试（1.3.0，含评审修订：ShapeComponent / 双解析器 / 不写盘派生）
+ */
+import { describe, it, expect } from 'vitest';
+import { IdGen } from '../src/core/id';
+import { createElement, createDemoDoc, deserialize, serialize } from '../src/core/doc';
+import type { ButtonElement, Element, Entity, GameUIDoc, NativeEntity, Page, RectElement, TextElement } from '../src/core/types';
+import {
+  setComponent,
+  removeComponent,
+  query,
+  childrenOf,
+  findEntity,
+  elementToEntity,
+  elementsToEntities,
+  resolveEntities,
+  resolveElements,
+  entityToElement,
+  sourceElementType,
+  projectionLoss,
+} from '../src/core/scene-graph';
+import { getExporters, registerBuiltins } from '../src/exporters/index';
+
+registerBuiltins();
+
+const gen = new IdGen(() => 0.5);
+const el = (type: Parameters<typeof createElement>[1], over: Record<string, unknown> = {}): Element =>
+  createElement(gen, type, { x: 10, y: 20, w: 100, h: 50 }, over);
+
+const entity = (id: string, over: Partial<Entity> = {}): Entity => ({
+  id,
+  name: id,
+  components: {
+    transform: { x: 0, y: 0, w: 10, h: 10, rotation: 0, scaleX: 1, scaleY: 1 },
+  },
+  ...over,
+});
+
+/** 事实源实体（无 legacySource，可直接落 Page.entities —— DerivedEntity 会被类型拒绝） */
+const native = (id: string, over: Partial<NativeEntity> = {}): NativeEntity => entity(id, over) as NativeEntity;
+
+describe('setComponent / removeComponent', () => {
+  it('新增组件不可变：原实体不受影响', () => {
+    const e = entity('a');
+    const next = setComponent(e, 'sprite', { src: 'x.png' });
+    expect(next.components.sprite).toEqual({ src: 'x.png' });
+    expect(e.components.sprite).toBeUndefined();
+    expect(e.components).not.toBe(next.components);
+  });
+
+  it('替换已有组件保留其余组件', () => {
+    const e = setComponent(entity('a'), 'text', { content: 'hi', fontSize: 16 });
+    const next = setComponent(e, 'text', { content: 'yo', fontSize: 20 });
+    expect(next.components.text).toEqual({ content: 'yo', fontSize: 20 });
+    expect(e.components.text).toEqual({ content: 'hi', fontSize: 16 });
+  });
+
+  it('移除非 transform 组件；transform 守卫与未命中返回原引用', () => {
+    const e = setComponent(entity('a'), 'collider', { shape: 'box', isTrigger: false, offsetX: 0, offsetY: 0 });
+    const next = removeComponent(e, 'collider');
+    expect(next.components.collider).toBeUndefined();
+    expect(removeComponent(e, 'transform')).toBe(e);
+    const plain = entity('p');
+    expect(removeComponent(plain, 'sound')).toBe(plain);
+  });
+});
+
+describe('query / childrenOf / findEntity', () => {
+  const list = [
+    entity('t'),
+    setComponent(entity('s'), 'sprite', { src: 'a.png' }),
+    setComponent(setComponent(entity('sc'), 'sprite', { src: 'b.png' }), 'collider', {
+      shape: 'circle',
+      isTrigger: true,
+      offsetX: 1,
+      offsetY: 2,
+    }),
+  ];
+
+  it('单键过滤', () => {
+    expect(query(list, 'sprite').map((e) => e.id)).toEqual(['s', 'sc']);
+    expect(query(list, 'sound')).toEqual([]);
+  });
+
+  it('多键 AND 过滤（shape → sprite → text 组件键）', () => {
+    expect(query(list, 'sprite', 'collider').map((e) => e.id)).toEqual(['sc']);
+    const btn = setComponent(
+      setComponent(entity('b'), 'shape', { shape: 'rect', fill: '#22c55e', radius: 10 }),
+      'text',
+      { content: '进入', fontSize: 18 },
+    );
+    expect(query([btn], 'shape', 'text').map((e) => e.id)).toEqual(['b']);
+  });
+
+  it('childrenOf：根/子级 + order 排序；无 order 保持原序不被重排', () => {
+    const tree = [
+      entity('root'),
+      entity('c2', { parentId: 'root', order: 2 }),
+      entity('c1', { parentId: 'root', order: 1 }),
+      entity('grand', { parentId: 'c1' }),
+    ];
+    expect(childrenOf(tree, null).map((e) => e.id)).toEqual(['root']);
+    expect(childrenOf(tree, 'root').map((e) => e.id)).toEqual(['c1', 'c2']);
+    // 混合：无 order 者按当前位置落位（?? index）——m1 在 index 0 原地保持
+    const mixed = [entity('m1', { parentId: 'r' }), entity('m0', { parentId: 'r', order: 0 }), entity('m2', { parentId: 'r' })];
+    expect(childrenOf(mixed, 'r').map((e) => e.id)).toEqual(['m1', 'm0', 'm2']);
+    // 全员无 order：保持数组原序
+    const plain = [entity('a', { parentId: 'r' }), entity('b', { parentId: 'r' })];
+    expect(childrenOf(plain, 'r').map((e) => e.id)).toEqual(['a', 'b']);
+    expect(childrenOf(tree, 'missing')).toEqual([]);
+  });
+
+  it('findEntity 命中与未命中', () => {
+    expect(findEntity(list, 's')?.name).toBe('s');
+    expect(findEntity(list, 'zz')).toBeUndefined();
+  });
+});
+
+describe('elementToEntity（评审修订后映射）', () => {
+  it('rect → shape(rect, fill/radius/stroke)', () => {
+    const e = elementToEntity(el('rect', { fill: '#111', radius: 12, stroke: '#fff' }));
+    expect(e.components.shape).toEqual({ shape: 'rect', fill: '#111', radius: 12, stroke: '#fff' });
+    expect(e.components.sprite).toBeUndefined();
+  });
+
+  it('ellipse → shape(ellipse)', () => {
+    const e = elementToEntity(el('ellipse', { fill: '#22c55e' }));
+    expect(e.components.shape).toEqual({ shape: 'ellipse', fill: '#22c55e' });
+  });
+
+  it('image → transform + sprite（src/fit/nineSlice）', () => {
+    const e = elementToEntity(el('image', {
+      src: 'assets/bg.png', fit: 'cover',
+      nineSlice: { left: 8, top: 8, right: 8, bottom: 8 },
+    }));
+    expect(e.components.transform).toMatchObject({ x: 10, y: 20, w: 100, h: 50, rotation: 0, scaleX: 1, scaleY: 1 });
+    expect(e.components.sprite).toEqual({
+      src: 'assets/bg.png', fit: 'cover',
+      nineSlice: { left: 8, top: 8, right: 8, bottom: 8 },
+    });
+    expect(e.tags).toEqual(['element', 'element:image']);
+    expect(e.legacySource).toBeDefined();
+  });
+
+  it('text → content 取 el.text（非 name），样式随行', () => {
+    const e = elementToEntity(el('text', { text: '开始游戏', fontSize: 24, color: '#fff', bold: true, align: 'left' }));
+    expect(e.components.text).toEqual({ content: '开始游戏', fontSize: 24, color: '#fff', bold: true, align: 'left' });
+  });
+
+  it('button → shape(fill/radius) + text(label)：语义完整不丢视觉', () => {
+    const e = elementToEntity(el('button', { label: '进入', fill: '#22c55e', textColor: '#000', radius: 14, fontSize: 18 }));
+    expect(e.components.shape).toEqual({ shape: 'rect', fill: '#22c55e', radius: 14 });
+    expect(e.components.text).toEqual({ content: '进入', fontSize: 18, color: '#000', bold: true });
+  });
+
+  it('hotspot → collider(isTrigger)：天然可被点击检测消费', () => {
+    const e = elementToEntity(el('hotspot'));
+    expect(e.components.collider).toEqual({ shape: 'box', offsetX: 0, offsetY: 0, isTrigger: true });
+  });
+
+  it('opacity 提升到实体级；locked/visible 随行', () => {
+    const raw = el('rect', { fill: '#111', radius: 0 });
+    raw.opacity = 0.6;
+    raw.locked = true;
+    raw.visible = false;
+    const e = elementToEntity(raw);
+    expect(e.opacity).toBe(0.6);
+    expect(e.locked).toBe(true);
+    expect(e.visible).toBe(false);
+  });
+
+  it('批量升级：order 写入数组下标（sibling index 稳定）', () => {
+    const ents = elementsToEntities([
+      el('rect', { fill: '#000', radius: 0 }),
+      el('ellipse', { fill: '#111' }),
+      el('text', { text: 't', fontSize: 12, color: '#fff' }),
+    ]);
+    expect(ents.map((e) => e.order)).toEqual([0, 1, 2]);
+    expect(ents.map((e) => e.id)).toEqual(ents.map((e) => e.id));
+  });
+});
+
+describe('resolveEntities / resolveElements 双解析器', () => {
+  it('element-native：派生 + memo 命中返回同一数组', () => {
+    const page: Page = { id: 'p', name: 'P', w: 100, h: 100, bg: '#000', elements: [el('rect', { fill: '#000', radius: 0 })] };
+    const a = resolveEntities(page);
+    const b = resolveEntities(page);
+    expect(a).toBe(b);
+    expect(a[0]!.components.shape).toEqual({ shape: 'rect', fill: '#000', radius: 0 });
+  });
+
+  it('elements 数组身份变化后缓存失效重算', () => {
+    const page: Page = { id: 'p', name: 'P', w: 100, h: 100, bg: '#000', elements: [el('rect', { fill: '#000', radius: 0 })] };
+    expect(resolveEntities(page)).toHaveLength(1);
+    page.elements = [...page.elements, el('ellipse', { fill: '#111' })];
+    expect(resolveEntities(page)).toHaveLength(2);
+  });
+
+  it('派生不落盘：resolve 后 page.entities 仍为 undefined', () => {
+    const page: Page = { id: 'p', name: 'P', w: 100, h: 100, bg: '#000', elements: [el('rect', { fill: '#000', radius: 0 })] };
+    resolveEntities(page);
+    expect(page.entities).toBeUndefined();
+  });
+
+  it('entities-native：直接返回事实数据（同一引用）', () => {
+    const ents: NativeEntity[] = [native('e1')];
+    const page: Page = { id: 'p', name: 'P', w: 100, h: 100, bg: '#000', elements: [], model: 'entities', entities: ents };
+    expect(resolveEntities(page)).toBe(ents);
+  });
+
+  it('resolveElements：element-native 原样返回', () => {
+    const els = [el('rect', { fill: '#000', radius: 0 })];
+    const page = { id: 'p', name: 'P', w: 100, h: 100, bg: '#000', elements: els };
+    expect(resolveElements(page)).toBe(els);
+  });
+});
+
+describe('entityToElement 投影（entities-native 过渡视图）', () => {
+  it('button（shape+text）无损往返', () => {
+    const src = el('button', { label: '进入', fill: '#22c55e', textColor: '#000', radius: 14, fontSize: 18 });
+    const back = entityToElement(elementToEntity(src));
+    expect(back.type).toBe('button');
+    expect(back).toMatchObject({ label: '进入', fill: '#22c55e', textColor: '#000', radius: 14, fontSize: 18 });
+  });
+
+  it('image / text / ellipse / hotspot 往返保型', () => {
+    const img = el('image', { src: 'a.png', fit: 'contain' });
+    expect(entityToElement(elementToEntity(img))).toMatchObject({ type: 'image', src: 'a.png', fit: 'contain' });
+    const txt = el('text', { text: 'hi', fontSize: 20, color: '#fff' });
+    expect(entityToElement(elementToEntity(txt))).toMatchObject({ type: 'text', text: 'hi', fontSize: 20, color: '#fff' });
+    const ell = el('ellipse', { fill: '#111' });
+    expect(entityToElement(elementToEntity(ell))).toMatchObject({ type: 'ellipse', fill: '#111' });
+    const hot = el('hotspot');
+    expect(entityToElement(elementToEntity(hot))).toMatchObject({ type: 'hotspot' });
+  });
+
+  it('resolveElements 对 entities-native 页面投影', () => {
+    const page: Page = {
+      id: 'p', name: 'P', w: 100, h: 100, bg: '#000',
+      elements: [], model: 'entities',
+      entities: [
+        native('img1', {
+          components: {
+            transform: { x: 0, y: 0, w: 20, h: 20, rotation: 0, scaleX: 1, scaleY: 1 },
+            sprite: { src: 'a.png', fit: 'fill' },
+          },
+        }),
+      ],
+    };
+    const projected = resolveElements(page);
+    expect(projected).toHaveLength(1);
+    expect(projected[0]).toMatchObject({ type: 'image', src: 'a.png' });
+  });
+});
+
+describe('序列化铁律：派生实体不写盘', () => {
+  it('老文档加载后序列化，字节与原文件一致', () => {
+    const doc = createDemoDoc(new IdGen(() => 0.42));
+    const raw = serialize(doc);
+    expect(deserialize(raw) && serialize(deserialize(raw))).toBe(raw);
+  });
+
+  it('resolve 后再序列化仍不含 entities', () => {
+    const doc = createDemoDoc(new IdGen(() => 0.42));
+    for (const p of doc.pages) resolveEntities(p);
+    const raw = serialize(doc);
+    expect(raw).not.toContain('"entities"');
+  });
+
+  it('entities-native 页面的 entities 正常序列化', () => {
+    const doc: GameUIDoc = {
+      version: 1,
+      name: 'T',
+      pages: [{
+        id: 'p1', name: 'P', w: 100, h: 100, bg: '#000', elements: [], model: 'entities',
+        entities: [native('r1', {
+          components: {
+            transform: { x: 0, y: 0, w: 10, h: 10, rotation: 0, scaleX: 1, scaleY: 1 },
+            shape: { shape: 'rect', fill: '#000', radius: 0 },
+          },
+        })],
+      }],
+      assets: [],
+    };
+    const raw = serialize(doc);
+    expect(raw).toContain('"entities"');
+    expect(raw).toContain('"model"');
+    const loaded = deserialize(raw);
+    expect(loaded.pages[0]!.entities).toHaveLength(1);
+  });
+
+  it('外部 JSON 中带 legacySource 的实体：serialize 剥离（半迁移态运行时防御）+ 往返稳定', () => {
+    // 类型契约禁止 entities-native 页持有 legacySource；此处模拟外部/半迁移 JSON 的运行时输入
+    const external = JSON.stringify({
+      version: 1,
+      name: 'T',
+      pages: [{
+        id: 'p1', name: 'P', w: 100, h: 100, bg: '#000', elements: [], model: 'entities',
+        entities: [{
+          ...native('e1', {
+            components: {
+              transform: { x: 0, y: 0, w: 10, h: 10, rotation: 0, scaleX: 1, scaleY: 1 },
+              text: { content: '进入', fontSize: 20, color: '#000', bold: true as const },
+            },
+          }),
+          legacySource: el('button', { label: '进入', fill: '#22c55e', textColor: '#000', radius: 14 }),
+        }],
+      }],
+      assets: [],
+    });
+    const loaded = deserialize(external);
+    const out = serialize(loaded);
+    expect(out).not.toContain('"legacySource"');
+    // 组件数据保留
+    expect(JSON.parse(out).pages[0].entities[0].components.text.content).toBe('进入');
+    // 剥离后往返稳定
+    expect(serialize(deserialize(out))).toBe(out);
+  });
+});
+
+describe('终签 1 · 投影无损（types/legacySource 回归锁）', () => {
+  const inter = { interactions: { click: [{ kind: 'navigate' as const, pageId: 'pg2' }] } };
+  const comp = { componentId: 'comp-1' };
+  const states = { states: { hover: { fill: '#33d17a' }, pressed: { opacity: 0.9 } } };
+
+  function lossless(type: Parameters<typeof createElement>[1], over: Record<string, unknown>): void {
+    const src = el(type, over);
+    const e = elementToEntity(src);
+    expect(e.legacySource).toBe(src);
+    const back = entityToElement(e);
+    expect(back).toEqual(src);
+  }
+
+  it('七控件带 states/interactions/componentId 往返 deep-equal', () => {
+    lossless('rect', { fill: '#111', radius: 6, ...inter, ...comp, ...states });
+    lossless('ellipse', { fill: '#222', ...inter, ...comp });
+    lossless('text', { text: '标题', fontSize: 22, color: '#fff', ...inter, ...comp });
+    lossless('image', { src: 'a.png', fit: 'cover', ...inter, ...comp });
+    lossless('button', { label: '进入', fill: '#22c55e', textColor: '#000', radius: 12, disabled: true, ...inter, ...comp, ...states });
+    lossless('list', { items: 7, itemH: 80, gap: 12, fill: '#161b17', radius: 10, ...inter, ...comp });
+    lossless('hotspot', { ...inter, ...comp });
+  });
+
+  it('button.disabled 与 list 五字段逐项保留', () => {
+    const btn = el('button', { label: '禁用按钮', fill: '#333', textColor: '#fff', radius: 8, disabled: true });
+    const backBtn = entityToElement(elementToEntity(btn)) as ButtonElement;
+    expect(backBtn.disabled).toBe(true);
+    expect(backBtn.label).toBe('禁用按钮');
+    const list = el('list', { items: 9, itemH: 70, gap: 8, fill: '#161b17', radius: 14 });
+    const backList = entityToElement(elementToEntity(list));
+    expect(backList).toMatchObject({ items: 9, itemH: 70, gap: 8, fill: '#161b17', radius: 14 });
+  });
+});
+
+describe('终签 2 · memo 真命中', () => {
+  it('同一 elements 数组重复调用返回同一引用', () => {
+    const els = [el('rect', { fill: '#000', radius: 0 }), el('text', { text: 't', fontSize: 12, color: '#fff' })];
+    const page: Page = { id: 'p', name: 'P', w: 100, h: 100, bg: '#000', elements: els };
+    const a = resolveEntities(page);
+    const b = resolveEntities(page);
+    expect(a).toBe(b);
+  });
+
+  it('resolvePage 包装新 page 对象但复用同一 elements 数组 → 仍命中', () => {
+    const els = [el('rect', { fill: '#000', radius: 0 })];
+    const p1: Page = { id: 'p', name: 'P', w: 100, h: 100, bg: '#000', elements: els };
+    const a = resolveEntities(p1);
+    // 模拟 store.page 的 resolvePage 包装（无组件实例时返回原对象；有实例时换壳保数组）
+    const p2: Page = { ...p1, name: 'P-resolved' };
+    const b = resolveEntities(p2);
+    expect(b).toBe(a);
+  });
+});
+
+describe('终签 3 · 投影产物喂六导出器', () => {
+  it('纯逻辑实体占位投影导出，输出不含 NaN / undefined / transparent', () => {
+    const logic: NativeEntity = {
+      id: 'logic1',
+      name: 'spawner',
+      components: {
+        transform: { x: 40, y: 40, w: 64, h: 64, rotation: 0, scaleX: 1, scaleY: 1 },
+        collider: { shape: 'box', offsetX: 0, offsetY: 0, isTrigger: true },
+        script: { graphId: 'g1' },
+      },
+      visible: true,
+    };
+    const page: Page = {
+      id: 'pg', name: 'Native', w: 200, h: 200, bg: '#000000',
+      elements: [], model: 'entities', entities: [logic],
+    };
+    const projected = resolveElements(page);
+    expect(projected[0]).toMatchObject({ type: 'rect', fill: '#000000', opacity: 0 });
+    for (const ex of getExporters()) {
+      const r = ex.run({ ...page, elements: projected } as Page);
+      expect(r.code).not.toMatch(/NaN/);
+      expect(r.code).not.toMatch(/undefined/);
+      expect(r.code.toLowerCase()).not.toContain('transparent');
+    }
+  });
+
+  it('projectionLoss 列出投影表达不了的语义', () => {
+    const e: Entity = {
+      id: 'x', name: 'x',
+      components: {
+        transform: { x: 0, y: 0, w: 1, h: 1, rotation: 0, scaleX: 1, scaleY: 1 },
+        shape: { shape: 'rect', fill: '#111' },
+        script: { graphId: 'g' },
+      },
+      parentId: 'p1',
+    };
+    expect(projectionLoss(e)).toEqual(['script', 'parentId']);
+    // 派生视图零损失
+    expect(projectionLoss(elementToEntity(el('list', { items: 3, itemH: 60, gap: 6, fill: '#111', radius: 4 })))).toEqual([]);
+  });
+
+  it('sourceElementType 判别位：list 标签的 shape+text 实体不再误判为 button', () => {
+    const panel: Entity = {
+      ...entity('panel'),
+      tags: ['element', 'element:list'],
+      components: {
+        transform: { x: 0, y: 0, w: 200, h: 300, rotation: 0, scaleX: 1, scaleY: 1 },
+        shape: { shape: 'rect', fill: '#161b17', radius: 12 },
+        text: { content: '面板', fontSize: 16 },
+      },
+    };
+    expect(sourceElementType(panel)).toBe('list');
+    const projected = entityToElement(panel);
+    expect(projected.type).toBe('rect'); // 占位，而非 button
+    expect((projected as RectElement).opacity).toBe(0);
+  });
+});
+
+describe('setComponent 类型收紧', () => {
+  it('value 不接受 undefined（编译期拒绝，运行时宽松）', () => {
+    const e = entity('a');
+    // @ts-expect-error 组件值禁为 undefined：清组件只许走 removeComponent
+    setComponent(e, 'shape', undefined);
+  });
+});
+
+describe('终签锁 A · 实体侧字段权威性（条件展开不穿透）', () => {
+  /** 构造一个「全套字段都在」的元素，升级后逐项改实体侧，断言投影跟实体走 */
+  function sourceElement(): Element {
+    const raw = el('button', {
+      label: '进入', fill: '#22c55e', textColor: '#000', radius: 12,
+      states: { hover: { fill: '#33d17a' } },
+      interactions: { click: [{ kind: 'navigate' as const, pageId: 'pg2' }] },
+      componentId: 'comp-x',
+      disabled: true,
+    });
+    raw.rotation = 30;
+    raw.opacity = 0.5;
+    raw.locked = true;
+    raw.visible = false;
+    raw.anchor = { preset: 'center' };
+    return raw;
+  }
+
+  it('改实体的 rotation 后投影跟实体走（不被 legacySource 旧值穿透）', () => {
+    const e = elementToEntity(sourceElement());
+    const turned = { ...e, components: { ...e.components, transform: { ...e.components.transform, rotation: 0 } } };
+    const back = entityToElement(turned);
+    expect(back.rotation).toBeUndefined();
+  });
+
+  it('改实体的 opacity / locked / visible / anchor 后投影跟实体走', () => {
+    const e = elementToEntity(sourceElement());
+    // 解锁、显示、去锚点、去不透明度
+    const cleared: typeof e = {
+      ...e,
+      opacity: undefined,
+      locked: undefined,
+      visible: true,
+      components: { ...e.components, transform: { ...e.components.transform, anchor: undefined } },
+    };
+    const back = entityToElement(cleared);
+    expect(back.opacity).toBeUndefined();
+    expect(back.locked).toBeUndefined();
+    expect(back.visible).toBeUndefined(); // true 不写字段（配对：elementToEntity 的 ==! false）
+    expect(back.anchor).toBeUndefined();
+    // 非权威字段仍原样保留
+    expect(back.states).toEqual({ hover: { fill: '#33d17a' } });
+    expect(back.componentId).toBe('comp-x');
+    expect((back as ButtonElement).disabled).toBe(true);
+  });
+
+  it('改实体的 geometries 后投影跟实体走，且顺序/交互字段不丢', () => {
+    const e = elementToEntity(sourceElement());
+    const moved: typeof e = {
+      ...e,
+      components: { ...e.components, transform: { ...e.components.transform, x: 99, y: 88, w: 7, h: 6 } },
+    };
+    const back = entityToElement(moved);
+    expect([back.x, back.y, back.w, back.h]).toEqual([99, 88, 7, 6]);
+    expect(back.interactions).toEqual({ click: [{ kind: 'navigate', pageId: 'pg2' }] });
+  });
+});
+
+describe('终签锁 B · projectionLoss 完备性契约', () => {
+  /** 投影可无损表达的组件袋（等价关系成立的那一侧） */
+  const losslessBags: Array<[string, NativeEntity]> = [
+    ['rect', native('a', {
+      components: {
+        transform: { x: 0, y: 0, w: 10, h: 10, rotation: 0, scaleX: 1, scaleY: 1 },
+        shape: { shape: 'rect', fill: '#111', radius: 4 },
+      },
+    })],
+    ['ellipse', native('b', {
+      components: {
+        transform: { x: 0, y: 0, w: 10, h: 10, rotation: 0, scaleX: 1, scaleY: 1 },
+        shape: { shape: 'ellipse', fill: '#222' },
+      },
+    })],
+    ['image', native('c', {
+      components: {
+        transform: { x: 0, y: 0, w: 10, h: 10, rotation: 0, scaleX: 1, scaleY: 1 },
+        sprite: { src: 'a.png', fit: 'cover' },
+      },
+      tags: ['element', 'element:image'],
+    })],
+    ['text', native('d', {
+      components: {
+        transform: { x: 0, y: 0, w: 10, h: 10, rotation: 0, scaleX: 1, scaleY: 1 },
+        text: { content: 'hi', fontSize: 16, color: '#e8ece8' },
+      },
+    })],
+    ['hotspot（collider 默认几何）', native('e', {
+      components: {
+        transform: { x: 0, y: 0, w: 10, h: 10, rotation: 0, scaleX: 1, scaleY: 1 },
+        collider: { shape: 'box', offsetX: 0, offsetY: 0, isTrigger: true },
+      },
+      tags: ['element', 'element:hotspot'],
+    })],
+    ['button', native('f', {
+      components: {
+        transform: { x: 0, y: 0, w: 10, h: 10, rotation: 0, scaleX: 1, scaleY: 1 },
+        shape: { shape: 'rect', fill: '#22c55e', radius: 8 },
+        text: { content: 'go', fontSize: 18, color: '#000' },
+      },
+      tags: ['element', 'element:button'],
+    })],
+  ];
+
+  it('loss 为空 ⟺ 投影后组件袋等价（正向：无损集合逐个往返等价）', () => {
+    for (const [label, e] of losslessBags) {
+      expect(projectionLoss(e), `${label} 应零损失`).toEqual([]);
+      const back = entityToElement(e);
+      // 经元素重新升级后：sourceElementType 与视觉语义一致，组件袋关键字段等价
+      const re = elementToEntity(back);
+      expect(re.components.shape, label).toEqual(e.components.shape);
+      if (e.components.sprite) expect(re.components.sprite, label).toEqual(e.components.sprite);
+      if (e.components.text) {
+        expect({ ...re.components.text, bold: e.components.text.bold ?? false }).toEqual({
+          ...e.components.text,
+          bold: e.components.text.bold ?? false,
+        });
+      }
+      const t = re.components.transform;
+      expect([t.x, t.y, t.w, t.h, t.rotation, t.scaleX, t.scaleY], label).toEqual([0, 0, 10, 10, 0, 1, 1]);
+    }
+  });
+
+  it('每项丢失都必须被上报（反向：有损集合逐个命中；未知就漏报即失败）', () => {
+    const base = (): NativeEntity => native('z', {
+      components: {
+        transform: { x: 0, y: 0, w: 10, h: 10, rotation: 0, scaleX: 1, scaleY: 1 },
+        shape: { shape: 'rect', fill: '#111' },
+      },
+    });
+    const withT = (patch: (e: NativeEntity) => NativeEntity) => patch(base());
+
+    expect(projectionLoss(withT((e) => ({ ...e, components: { ...e.components, transform: { ...e.components.transform, scaleX: 2 } } })))).toContain('scale');
+    expect(projectionLoss(withT((e) => ({ ...e, components: { ...e.components, sprite: { src: 'a.png', tint: '#f00' } } })))).toEqual(expect.arrayContaining(['sprite', 'sprite.tint']));
+    expect(projectionLoss(withT((e) => ({ ...e, components: { ...e.components, sprite: { src: 'a.png', flipX: true } } })))).toContain('sprite.flip');
+    expect(projectionLoss(withT((e) => ({
+      ...e,
+      components: { ...e.components, shape: { shape: 'rect', fill: '#111', strokeWidth: 3 } },
+    })))).toContain('shape.strokeWidth');
+    expect(projectionLoss(withT((e) => ({
+      ...e,
+      components: { ...e.components, shape: { shape: 'ellipse', fill: '#111', stroke: '#fff' } },
+    })))).toContain('shape.stroke');
+    // hotspot 溯源下 collider 的非默认几何
+    expect(projectionLoss(native('h', {
+      components: {
+        transform: { x: 0, y: 0, w: 10, h: 10, rotation: 0, scaleX: 1, scaleY: 1 },
+        collider: { shape: 'circle', radius: 7, offsetX: 2, offsetY: 0, isTrigger: true },
+      },
+      tags: ['element', 'element:hotspot'],
+    }))).toContain('collider.geometry');
+    // 其余既有项
+    expect(projectionLoss(native('p', { components: { transform: { x: 0, y: 0, w: 1, h: 1, rotation: 0, scaleX: 1, scaleY: 1 }, script: { graphId: 'g' } }, parentId: 'root' }))).toEqual(expect.arrayContaining(['script', 'parentId']));
+  });
+
+  it('派生视图一律零损失（legacySource 短路）', () => {
+    const raw = el('list', { items: 3, itemH: 60, gap: 6, fill: '#111', radius: 4 });
+    raw.rotation = 45;
+    raw.opacity = 0.3;
+    raw.anchor = { preset: 'stretch-all' };
+    expect(projectionLoss(elementToEntity(raw))).toEqual([]);
+  });
+
+  it('文本缺 color 时投影物化 schema 默认色：是「物化」不是「丢失」（loss 仍为空）', () => {
+    const e = native('t2', {
+      components: {
+        transform: { x: 0, y: 0, w: 10, h: 10, rotation: 0, scaleX: 1, scaleY: 1 },
+        text: { content: 'hi', fontSize: 16 },
+      },
+    });
+    expect(projectionLoss(e)).toEqual([]);
+    const back = entityToElement(e);
+    // 唯一允许的字段增量：无中性值的颜色回落 schema 默认；round-trip 后再投影稳定（幂等）
+    expect((back as TextElement).color).toBe('#e8ece8');
+    expect(entityToElement(elementToEntity(back))).toEqual(back);
+  });
+});
+
+describe('readonly 解析器（防原地改写污染 memo）', () => {
+  const twoRects = (): Element[] => [
+    el('rect', { fill: '#000', radius: 0 }),
+    el('rect', { fill: '#111', radius: 0 }),
+  ];
+
+  it('element-native 派生结果被冻结：push / sort 原地改抛 TypeError', () => {
+    const page: Page = { id: 'p', name: 'P', w: 100, h: 100, bg: '#000', elements: twoRects() };
+    const ents = resolveEntities(page);
+    expect(Object.isFrozen(ents)).toBe(true);
+    expect(() => (ents as Entity[]).push(native('x'))).toThrow(TypeError);
+    expect(() => { (ents as Entity[]).sort(() => 0); }).toThrow(TypeError);
+  });
+
+  it('entities-native 空页面返回共享冻结空数组（与有数据页行为一致）', () => {
+    const page: Page = { id: 'p', name: 'P', w: 100, h: 100, bg: '#000', elements: [], model: 'entities' };
+    const ents = resolveEntities(page);
+    expect(ents).toBe(resolveEntities(page));
+    expect(() => (ents as Entity[]).push(native('x'))).toThrow(TypeError);
+  });
+
+  it('resolveElements 对 entities-native 结果同样冻结', () => {
+    const rect = (id: string): NativeEntity => native(id, {
+      components: {
+        transform: { x: 0, y: 0, w: 10, h: 10, rotation: 0, scaleX: 1, scaleY: 1 },
+        shape: { shape: 'rect', fill: '#111' },
+      },
+    });
+    const page: Page = {
+      id: 'p', name: 'P', w: 100, h: 100, bg: '#000', elements: [], model: 'entities',
+      entities: [rect('r1'), rect('r2')],
+    };
+    const els = resolveElements(page);
+    expect(Object.isFrozen(els)).toBe(true);
+    expect(() => (els as Element[]).reverse()).toThrow(TypeError);
+    expect(() => (els as Element[]).push(el('rect', { fill: '#000', radius: 0 }))).toThrow(TypeError);
+  });
+});
