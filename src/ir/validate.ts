@@ -16,6 +16,8 @@ import {
   UI_TYPES,
 } from './types';
 import { LAYER_REQUIRED_FIELDS, TASK_TYPES } from './schema';
+import type { Entity } from '../core/types';
+import { validateEntityGraph } from '../core/scene-graph';
 
 /** 单条校验问题。code 稳定可用于机器分支，path 采用 $.layers[i].field 形式。 */
 export interface ValidationIssue {
@@ -244,51 +246,6 @@ function isRootBbox(value: unknown): boolean {
   return true;
 }
 
-/** 沿 parent 链做三色遍历，报告每个环一次。 */
-function detectCycles(
-  parentOf: ReadonlyMap<string, string>,
-  idToIndex: ReadonlyMap<string, number>,
-  issues: ValidationIssue[],
-): void {
-  const VISITING = 1;
-  const DONE = 2;
-  const color = new Map<string, number>();
-
-  for (const start of parentOf.keys()) {
-    if (color.get(start) === DONE) continue;
-
-    const stack: string[] = [];
-    const stackIndex = new Map<string, number>();
-    let cursor: string | undefined = start;
-    let cycleAt = -1;
-
-    while (cursor !== undefined) {
-      const state = color.get(cursor);
-      if (state === DONE) break;
-      if (state === VISITING) {
-        cycleAt = stackIndex.get(cursor) ?? 0;
-        break;
-      }
-      color.set(cursor, VISITING);
-      stackIndex.set(cursor, stack.length);
-      stack.push(cursor);
-      cursor = parentOf.get(cursor);
-    }
-
-    for (const node of stack) color.set(node, DONE);
-
-    if (cycleAt < 0) continue;
-    const cycle = stack.slice(cycleAt);
-    const head = cycle[0];
-    if (head === undefined) continue;
-    issues.push({
-      code: 'E_CYCLE',
-      path: `$.layers[${idToIndex.get(head) ?? 0}].parent_id`,
-      message: `parent 链存在环：${[...cycle, head].join(' -> ')}`,
-    });
-  }
-}
-
 /**
  * 校验任意输入是否是一个合法的 IrDoc。
  *
@@ -339,7 +296,6 @@ export function validateIr(input: unknown): ValidationResult {
 
   const seenIds = new Set<string>();
   const idToIndex = new Map<string, number>();
-  const parentOf = new Map<string, string>();
   const entries: LayerEntry[] = [];
 
   layers.forEach((raw, index) => {
@@ -470,18 +426,15 @@ export function validateIr(input: unknown): ValidationResult {
       }
     }
 
-    // 10) parent 自身引用
+    // 10) parent 自身引用（自指是独立语法错误；图完整性交给 core 的 validateEntityGraph）
     const rawParent = raw['parent_id'];
     const parentId = typeof rawParent === 'string' && rawParent.length > 0 ? rawParent : null;
-    if (parentId !== null && id !== null) {
-      if (parentId === id) {
-        issues.push({
-          code: 'E_PARENT_SELF',
-          path: `${path}.parent_id`,
-          message: 'parent_id 不能指向自身',
-        });
-      }
-      if (!parentOf.has(id)) parentOf.set(id, parentId);
+    if (parentId !== null && id !== null && parentId === id) {
+      issues.push({
+        code: 'E_PARENT_SELF',
+        path: `${path}.parent_id`,
+        message: 'parent_id 不能指向自身',
+      });
     }
 
     // 11) root 层硬约束
@@ -512,20 +465,47 @@ export function validateIr(input: unknown): ValidationResult {
     entries.push({ index, id, parentId });
   });
 
-  // ---- 12) parent 存在性（需要全量 id 集合，故第二遍）----
+  // ---- 12) parent 存在性与环检测 ----
+  // 判定唯一事实源在 core（validateEntityGraph）；这里只把 GraphIssue 映射成 IR 的
+  // issue 码与 $.layers[i].parent_id 路径。自指已由 E_PARENT_SELF 报过，构建图时剔除，
+  // 避免同一问题同时产 E_PARENT_SELF 与 E_CYCLE。
+  const parentOfById = new Map<string, string | null>();
+  const graphEntities: Entity[] = [];
   for (const entry of entries) {
-    if (entry.parentId === null) continue;
-    if (!seenIds.has(entry.parentId)) {
+    if (entry.id === null) continue;
+    parentOfById.set(entry.id, entry.parentId);
+    graphEntities.push({
+      id: entry.id,
+      name: entry.id,
+      components: {
+        transform: { x: 0, y: 0, w: 0, h: 0, rotation: 0, scaleX: 1, scaleY: 1 },
+      },
+      ...(entry.parentId !== null && entry.parentId !== entry.id ? { parentId: entry.parentId } : {}),
+    });
+  }
+
+  for (const issue of validateEntityGraph(graphEntities)) {
+    // DUPLICATE_ID 已在上方按 layer 下标逐条报 E_DUPLICATE_ID，这里不重复
+    if (issue.code === 'DUPLICATE_ID') continue;
+    const index = idToIndex.get(issue.entityId) ?? 0;
+    if (issue.code === 'MISSING_PARENT') {
+      const missing = parentOfById.get(issue.entityId);
       issues.push({
         code: 'E_PARENT_MISSING',
-        path: `$.layers[${entry.index}].parent_id`,
-        message: `parent_id 指向不存在的 layer：${entry.parentId}`,
+        path: `$.layers[${index}].parent_id`,
+        message: `parent_id 指向不存在的 layer：${missing ?? ''}`,
+      });
+    } else {
+      const detail = issue.message.startsWith('Parent cycle: ')
+        ? issue.message.slice('Parent cycle: '.length)
+        : issue.message;
+      issues.push({
+        code: 'E_CYCLE',
+        path: `$.layers[${index}].parent_id`,
+        message: `parent 链存在环：${detail}`,
       });
     }
   }
-
-  // ---- 13) parent 链环 ----
-  detectCycles(parentOf, idToIndex, issues);
 
   return { ok: issues.length === 0, issues };
 }

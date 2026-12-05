@@ -19,6 +19,9 @@ import {
   sourceElementType,
   projectionLoss,
   isEntityNative,
+  validateEntityGraph,
+  hasEntityGraphBlockingIssues,
+  rootsOf,
 } from '../src/core/scene-graph';
 import { getExporters, registerBuiltins } from '../src/exporters/index';
 
@@ -181,6 +184,60 @@ describe('elementToEntity（评审修订后映射）', () => {
   });
 });
 
+describe('validateEntityGraph（1.4.0 前置：成环检测上移 core）', () => {
+  it('合法树无问题、不阻塞', () => {
+    const ents = [entity('root'), entity('a', { parentId: 'root' }), entity('b', { parentId: 'root' })];
+    expect(validateEntityGraph(ents)).toEqual([]);
+    expect(hasEntityGraphBlockingIssues(ents)).toBe(false);
+  });
+
+  it('重复 id 报 DUPLICATE_ID（阻塞）', () => {
+    const ents = [entity('a'), entity('a')];
+    expect(validateEntityGraph(ents).map((i) => i.code)).toContain('DUPLICATE_ID');
+    expect(hasEntityGraphBlockingIssues(ents)).toBe(true);
+  });
+
+  it('缺失父报 MISSING_PARENT（仅告警，不阻塞）', () => {
+    const ents = [entity('child', { parentId: 'missing' })];
+    expect(validateEntityGraph(ents)).toEqual([
+      expect.objectContaining({ code: 'MISSING_PARENT', entityId: 'child' }),
+    ]);
+    expect(hasEntityGraphBlockingIssues(ents)).toBe(false);
+  });
+
+  it('三节点环报 PARENT_CYCLE（阻塞）', () => {
+    const ents = [entity('a', { parentId: 'b' }), entity('b', { parentId: 'c' }), entity('c', { parentId: 'a' })];
+    expect(validateEntityGraph(ents).map((i) => i.code)).toContain('PARENT_CYCLE');
+    expect(hasEntityGraphBlockingIssues(ents)).toBe(true);
+  });
+
+  it('自指环（parentId === id）同样报 PARENT_CYCLE', () => {
+    expect(validateEntityGraph([entity('a', { parentId: 'a' })]).map((i) => i.code)).toContain('PARENT_CYCLE');
+  });
+
+  it('孤儿按根处理：dangling parent 的实体不得从树遍历消失', () => {
+    const ents = [entity('root'), entity('orphan', { parentId: 'missing' })];
+    expect(rootsOf(ents).map((e) => e.id)).toEqual(['root', 'orphan']);
+    // 树遍历统一入口：childrenOf(null) 等价 rootsOf
+    expect(childrenOf(ents, null).map((e) => e.id)).toEqual(['root', 'orphan']);
+  });
+
+  it('单趟三色：10k 链 + 一个三元环只报 1 条 PARENT_CYCLE', () => {
+    const ents: Entity[] = [];
+    for (let i = 0; i < 10_000; i += 1) {
+      ents.push(entity(`n${i}`, i === 0 ? {} : { parentId: `n${i - 1}` }));
+    }
+    ents.push(
+      entity('a', { parentId: 'b' }),
+      entity('b', { parentId: 'c' }),
+      entity('c', { parentId: 'a' }),
+    );
+    const cycles = validateEntityGraph(ents).filter((i) => i.code === 'PARENT_CYCLE');
+    expect(cycles).toHaveLength(1);
+    expect(cycles[0]?.message).toContain('a -> b -> c -> a');
+  });
+});
+
 describe('resolveEntities / resolveElements 双解析器', () => {
   it('element-native：派生 + memo 命中返回同一数组', () => {
     const page: Page = { id: 'p', name: 'P', w: 100, h: 100, bg: '#000', elements: [el('rect', { fill: '#000', radius: 0 })] };
@@ -330,6 +387,25 @@ describe('序列化铁律：派生实体不写盘', () => {
     expect(JSON.parse(out).pages[0].entities[0].components.text.content).toBe('进入');
     // 剥离后往返稳定
     expect(serialize(deserialize(out))).toBe(out);
+  });
+
+  it('deserialize 图闸门：成环/重复 id 阻塞加载，缺失父降级放行', () => {
+    const page = (entities: NativeEntity[]): string =>
+      JSON.stringify({
+        version: 1,
+        name: 'Bad',
+        pages: [{ id: 'p1', name: 'P', w: 10, h: 10, bg: '#000', model: 'entities', entities }],
+        assets: [],
+      });
+
+    expect(() =>
+      deserialize(page([native('a', { parentId: 'b' }), native('b', { parentId: 'a' })])),
+    ).toThrow(/Parent cycle/);
+    expect(() => deserialize(page([native('a'), native('a')]))).toThrow(/Duplicate entity id/);
+
+    // 缺失父非阻塞：加载后按根处理，实体不丢
+    const loaded = deserialize(page([native('orphan', { parentId: 'ghost' })]));
+    expect(rootsOf(resolveEntities(loaded.pages[0]!)).map((e) => e.id)).toEqual(['orphan']);
   });
 });
 
