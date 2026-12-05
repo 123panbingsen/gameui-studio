@@ -43,10 +43,20 @@ export function query(
   return entities.filter((e) => keys.every((k) => e.components[k] !== undefined));
 }
 
-/** 直接子实体（parentId 为 null/undefined 视为根）。同父内按 order 排序；
+/** 根实体 = 无 parentId，或 parentId 指向不存在的实体（孤儿按根处理，绝不让它从树里消失）。
+ *  树遍历入口统一从这里起步，childrenOf(entities, null) 等价于 rootsOf(entities)。 */
+export function rootsOf(entities: readonly Entity[]): Entity[] {
+  const ids = new Set(entities.map((e) => e.id));
+  return entities.filter((e) => !e.parentId || !ids.has(e.parentId));
+}
+
+/** 直接子实体（null 视为根，含孤儿；见 rootsOf）。同父内按 order 排序；
  *  全员无 order 时保持数组原序（不做无意义重排），混合时无 order 者按当前位置落位 */
 export function childrenOf(entities: readonly Entity[], parentId: string | null): Entity[] {
-  const kids = entities.filter((e) => (e.parentId ?? null) === parentId);
+  const kids =
+    parentId === null
+      ? rootsOf(entities)
+      : entities.filter((e) => e.parentId === parentId);
   if (kids.every((e) => e.order === undefined)) return kids;
   return kids
     .map((e, i) => ({ e, k: e.order ?? i }))
@@ -72,8 +82,9 @@ export interface GraphIssue {
 /**
  * 校验实体图的引用完整性（纯函数，不修改输入）：
  * - DUPLICATE_ID：同 id 出现多次（byId 以最后一次为准，行为确定）
- * - MISSING_PARENT：parentId 指向不存在的实体
+ * - MISSING_PARENT：parentId 指向不存在的实体（消费端按 rootsOf 降级为根，不丢实体）
  * - PARENT_CYCLE：沿 parentId 上溯回到已访问节点
+ * 三色标记单趟遍历：每个节点只走一次（done 剪枝），环只报一次。
  * transformSystem 等层级系统运行前必须先过这道闸，否则可能死循环。
  */
 export function validateEntityGraph(entities: readonly Entity[]): GraphIssue[] {
@@ -91,32 +102,40 @@ export function validateEntityGraph(entities: readonly Entity[]): GraphIssue[] {
     byId.set(entity.id, entity);
   }
 
-  for (const entity of entities) {
-    if (entity.parentId && !byId.has(entity.parentId)) {
-      issues.push({
-        code: 'MISSING_PARENT',
-        entityId: entity.id,
-        message: `Entity ${entity.id} references missing parent ${entity.parentId}`,
-      });
-    }
-  }
+  const state = new Map<string, 'visiting' | 'done'>();
 
-  for (const entity of entities) {
-    const seen = new Set<string>();
-    let current: Entity | undefined = entity;
+  for (const start of entities) {
+    const path: string[] = [];
+    let current: Entity | undefined = start;
 
-    while (current?.parentId) {
-      if (seen.has(current.parentId)) {
+    while (current) {
+      const seen = state.get(current.id);
+      if (seen === 'done') break;
+      if (seen === 'visiting') {
+        const from = path.indexOf(current.id);
         issues.push({
           code: 'PARENT_CYCLE',
-          entityId: entity.id,
-          message: `Parent cycle detected from entity ${entity.id}`,
+          entityId: current.id,
+          message: `Parent cycle: ${[...path.slice(from), current.id].join(' -> ')}`,
         });
         break;
       }
-      seen.add(current.id);
-      current = byId.get(current.parentId);
+      state.set(current.id, 'visiting');
+      path.push(current.id);
+      if (!current.parentId) break;
+      const parent = byId.get(current.parentId);
+      if (!parent) {
+        issues.push({
+          code: 'MISSING_PARENT',
+          entityId: current.id,
+          message: `Entity ${current.id} references missing parent ${current.parentId}`,
+        });
+        break;
+      }
+      current = parent;
     }
+
+    for (const id of path) state.set(id, 'done');
   }
 
   return issues;

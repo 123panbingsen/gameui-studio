@@ -6,7 +6,7 @@ import type { Element, ElementPage, ElementType, EntityPage, GameUIDoc, Page, Co
 import { ELEMENT_META, isElementNative, isEntityNative } from './types';
 import type { IdGen } from './id';
 import { resolveElement, instancesOfComponent } from './resolve';
-import { resolveElements } from './scene-graph';
+import { resolveElements, validateEntityGraph } from './scene-graph';
 
 export function createPage(idGen: IdGen, name: string, w: number, h: number, bg = '#0d0f0e'): ElementPage {
   return { id: idGen.next('pg'), name, w, h, bg, elements: [] };
@@ -247,10 +247,22 @@ export function deserialize(raw: string): GameUIDoc {
   }
   const version = parsed.version ?? 0;
   if (version > 1) throw new Error(`Unsupported doc version ${version} (supported: <= 1)`);
+  const pages = parsed.pages.map((p) => normalizePage(p as unknown as Record<string, unknown>));
+  // 实体原生页进内存前必须过图闸门：坏 parentId 进文档后树遍历/系统都会踩雷。
+  // 重复 id 与成环阻塞加载；缺失父仅告警（消费端按 rootsOf 降级为根，不丢实体）。
+  for (const page of pages) {
+    if (!isEntityNative(page)) continue;
+    const blocking = validateEntityGraph(page.entities).filter(
+      (issue) => issue.code === 'DUPLICATE_ID' || issue.code === 'PARENT_CYCLE',
+    );
+    if (blocking.length > 0) {
+      throw new Error(`Invalid entity page ${page.id}: ${blocking.map((issue) => issue.message).join('; ')}`);
+    }
+  }
   return {
     version: 1,
     name: parsed.name ?? 'Untitled',
-    pages: parsed.pages.map((p) => normalizePage(p as unknown as Record<string, unknown>)),
+    pages,
     assets: parsed.assets ?? [],
     components: parsed.components,
     animations: parsed.animations,
