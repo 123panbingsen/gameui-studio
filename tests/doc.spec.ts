@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { IdGen } from '../src/core/id';
-import { createDemoDoc, createElement, updateElement, deleteElement, hitTest, serialize, deserialize, findPage } from '../src/core/doc';
+import { createDemoDoc, createElement, updateElement, deleteElement, createComponentFrom, hitTest, serialize, deserialize, findPage } from '../src/core/doc';
 import type { ElementMeta, GameUIDoc } from '../src/core/types';
 import { ELEMENT_META, ELEMENT_TYPES } from '../src/core/types';
 import { resolveElements, isElementNative } from '../src/core/scene-graph';
@@ -82,19 +82,49 @@ describe('doc', () => {
   });
 
   it('1.4.0 Page 判别联合：旧 element-native 文档字节级不变', () => {
-    const doc = demo();
-    const legacy = serialize(doc);
+    // fixture 用真实演示文档（中文名 / 嵌套锚点几何），再叠加组件、资产、动画，
+    // 覆盖 normalizePage 的键序敏感路径，而不是合成的最小文档
+    const base = demo();
+    const firstEl = resolveElements(base.pages[0]!)[0]!;
+    const doc = createComponentFrom(base, base.pages[0]!.id, firstEl.id, new IdGen(() => 0.5)).doc;
+    const rich: GameUIDoc = {
+      ...doc,
+      assets: [{ id: 'as_1', name: '按钮底图', kind: 'image', src: 'assets/btn.png' }],
+      animations: [{ id: 'an_1', name: '呼吸', frames: ['btn_idle_1', 'btn_idle_2'], fps: 8, loop: true }],
+    };
+    const legacy = serialize(rich);
     expect(legacy).not.toContain('"model"'); // 旧格式缺省不写 model
+    expect(legacy).toContain('"components"');
+    expect(legacy).toContain('"animations"');
+    expect(legacy).toContain('按钮底图');
     expect(serialize(deserialize(legacy))).toBe(legacy);
 
     // 显式写了 model:'elements' 的文档：归一化保留该字段，往返仍字节一致
     const withModel: GameUIDoc = {
-      ...doc,
-      pages: doc.pages.map((p) => (isElementNative(p) ? { ...p, model: 'elements' as const } : p)),
+      ...rich,
+      pages: rich.pages.map((p) => (isElementNative(p) ? { ...p, model: 'elements' as const } : p)),
     };
     const bytes = serialize(withModel);
     expect(bytes).toContain('"model": "elements"');
     expect(serialize(deserialize(bytes))).toBe(bytes);
+  });
+
+  it('deserialize 容忍缺失 / null elements 的畸形页：归一化为空数组而非崩溃', () => {
+    const missing = JSON.stringify({
+      version: 1,
+      name: 'Broken',
+      pages: [{ id: 'p1', name: 'P', w: 100, h: 100, bg: '#000' }],
+      assets: [],
+    });
+    expect(resolveElements(deserialize(missing).pages[0]!)).toEqual([]);
+
+    const nulled = JSON.stringify({
+      version: 1,
+      name: 'Broken',
+      pages: [{ id: 'p1', name: 'P', w: 100, h: 100, bg: '#000', elements: null }],
+      assets: [],
+    });
+    expect(resolveElements(deserialize(nulled).pages[0]!)).toEqual([]);
   });
 
   it('deserialize 拒绝无效输入', () => {

@@ -17,7 +17,7 @@ import { createMcpServer, isCompatibleDoc, TOOLS } from '../src/mcp/server';
 import { IdGen } from '../src/core/id';
 import { DOC_SCHEMA_VERSION } from '../src/core/types';
 import type { GameUIDoc } from '../src/core/types';
-import { serialize } from '../src/core/doc';
+import { deserialize, serialize } from '../src/core/doc';
 
 interface Args {
   doc: string;
@@ -64,7 +64,9 @@ function loadDoc(path: string): GameUIDoc {
   if (!isCompatibleDoc(doc)) {
     throw new Error(`文档格式不兼容（需要 version <= ${DOC_SCHEMA_VERSION} 且 pages 非空）：${path}`);
   }
-  return doc;
+  // 统一走 deserialize：normalizePage 是外部 JSON 的唯一归一化关口，
+  // 缺失 elements / 残留派生 entities / 显式 model 都在这里收敛，写回路径才不会从畸形文档开始
+  return deserialize(raw);
 }
 
 function main(): void {

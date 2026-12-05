@@ -173,6 +173,9 @@ const elementsMemo = new WeakMap<readonly Entity[], readonly Element[]>();
  * - element-native 页面：按 elements 派生并 memo（冻结），结果只读派生、不落 Page、不序列化
  * - entities-native 页面：直接返回事实数据
  * 需要可变副本的调用方显式 [...resolveEntities(page)]，一眼可见。
+ *
+ * 冻结不对称（有意）：派生结果冻结，防原地改写污染 memo；entities-native 的事实数组
+ * **不冻结**——事实源必须允许 store 以不可变方式整体替换，冻结会锁死后续编辑。
  */
 export function resolveEntities(page: Page): readonly Entity[] {
   if (isEntityNative(page)) return page.entities;
