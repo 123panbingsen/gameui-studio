@@ -39,6 +39,15 @@
 - **清单即契约**：`assets-manifest.json` 记录每个资产的倍率文件、九宫格切边与使用元素，导出代码中的资产路径与之一一对应——代码和美术资产不再两张皮
 - 资产管线 IR 同步映射 `nineSlice`（归一化往返 ≤1px）
 
+### 实体-组件场景图地基（ECS-lite，1.3.0）
+> 本版是**模型与运行时地基**，暂不暴露 UI 入口；现有编辑器与导出行为不变。
+
+- **实体模型**：`Entity`（id + 组件袋 + parentId + tags）与 8 种组件——`transform`（必有，坐标语义为父级局部）、`shape`（rect/ellipse 可辨识联合）、`sprite`（tint 为叠乘染色）、`text`、`collider`（box/circle 联合）、`script`、`animator`（引用文档级 `AnimationClip`）、`sound`（`channel` 映射引擎音频总线）
+- **双解析器**：`resolveEntities` / `resolveElements` 是唯一消费入口；element-native 页面的实体只在内存派生（数组身份 WeakMap memo + `Object.freeze`），永不写盘——旧文档序列化字节级不变
+- **单一事实源**：`Page.model` 标记（缺省 `elements`），派生实体带 `legacySource` 实现零拷贝无损投影；`DerivedEntity` / `NativeEntity` 在类型层分家
+- **运行时 World**：不可变状态机 + 系统折叠 + 事件双缓冲（`inbox` / `outbox`），触发器语义与系统顺序解耦；`npm run perf` 提供 10k 实体性能基线
+- **投影保真清单**：`projectionLoss` 列出实体投影到旧元素模型时表达不了的语义（scale / tint / collider 几何等），供后续转换工具产 TODO 而非静默丢弃
+
 ### 编辑器
 - Canvas 2D 批渲染（rAF 帧循环 + 脏标记，非 DOM 渲染）
 - 页面管理（多页面、重命名、真实缩略图、元素计数）
