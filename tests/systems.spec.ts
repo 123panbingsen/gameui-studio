@@ -9,9 +9,10 @@ import {
   MAX_FRAME_DT,
   stepWorld,
   withInput,
+  type System,
   type World,
 } from '../src/runtime/world';
-import { animatorSystem, inputSystem, transformSystem } from '../src/runtime/systems';
+import { animatorSystem, collisionSystem, defaultSystems, inputSystem, transformSystem } from '../src/runtime/systems';
 import type { AnimationClip, Entity, Scene } from '../src/core/types';
 
 type TransformPatch = Partial<Entity['components']['transform']>;
@@ -269,5 +270,150 @@ describe('流水线顺序：input → animator → transform', () => {
     expect(w1.outbox.map((e) => e.type)).toEqual(['pointerdown']);
     expect(w1.animators.get('hero')!.frame).toBe(1);
     expect(w1.transforms.get('hero')).toMatchObject({ x: 1, y: 2, w: 10, h: 10 });
+  });
+});
+
+describe('collisionSystem：数组序配对、只写 outbox', () => {
+  const solid = (
+    id: string,
+    x: number,
+    y: number,
+    size: { w?: number; h?: number } = {},
+    over: Partial<Entity> = {},
+    circle = false,
+  ): Entity => {
+    const w = size.w ?? 10;
+    const h = size.h ?? 10;
+    const base = entity(id, { x, y, w, h });
+    return {
+      ...base,
+      components: {
+        ...base.components,
+        collider: circle
+          ? { shape: 'circle', offsetX: 0, offsetY: 0, isTrigger: false, radius: w / 2 }
+          : { shape: 'box', offsetX: 0, offsetY: 0, isTrigger: false },
+      },
+      ...over,
+    };
+  };
+
+  const collide = (entities: Entity[]): World =>
+    stepWorld(createWorld(scene(entities)), 1 / 60, [transformSystem, collisionSystem]);
+
+  it('相交对按数组序产事件；不相交不产', () => {
+    const a = solid('a', 0, 0);
+    const b = solid('b', 5, 5);
+    const c = solid('c', 100, 100);
+    const w = collide([a, b, c]);
+    expect(w.outbox).toEqual([
+      { type: 'collision', entityId: 'a', payload: { otherId: 'b', trigger: false } },
+    ]);
+  });
+
+  it('配对顺序跟 entities 数组一致，不按 id 排序', () => {
+    const w = collide([solid('b', 5, 5), solid('a', 0, 0)]);
+    expect(w.outbox[0]).toMatchObject({ entityId: 'b', payload: { otherId: 'a' } });
+  });
+
+  it('圆 / 圆、圆 / 盒相交；隐藏实体跳过', () => {
+    const c1 = solid('c1', 0, 0, { w: 10, h: 10 }, {}, true);
+    const c2 = solid('c2', 8, 0, { w: 10, h: 10 }, {}, true);
+    expect(collide([c1, c2]).outbox).toHaveLength(1);
+
+    const box = solid('box', 8, 0);
+    expect(collide([solid('c3', 0, 0, { w: 10, h: 10 }, {}, true), box]).outbox).toHaveLength(1);
+
+    const hidden = solid('hidden', 5, 5, {}, { visible: false });
+    expect(collide([solid('a', 0, 0), hidden]).outbox).toHaveLength(0);
+  });
+
+  it('触发器标记进 payload；不写 transform / 实体', () => {
+    const a: Entity = {
+      ...solid('a', 0, 0),
+      components: {
+        ...solid('a', 0, 0).components,
+        collider: { shape: 'box', offsetX: 0, offsetY: 0, isTrigger: true },
+      },
+    };
+    const b = solid('b', 5, 5);
+    const before = createWorld(scene([a, b]));
+    const world = stepWorld(before, 1 / 60, [transformSystem, collisionSystem]);
+    expect(world.outbox[0]?.payload?.['trigger']).toBe(true);
+    expect(world.entities).toBe(before.entities);
+  });
+
+  it('defaultSystems 本版返回四个：input → animator → transform → collision', () => {
+    expect(defaultSystems().map((s) => s.name)).toEqual([
+      'inputSystem',
+      'animatorSystem',
+      'transformSystem',
+      'collisionSystem',
+    ]);
+  });
+});
+
+describe('确定性：同一输入序列 600 帧逐帧一致', () => {
+  const clip: AnimationClip = { id: 'walk', name: 'walk', frames: ['f0', 'f1'], fps: 4, loop: true };
+
+  const buildScene = (): Scene => {
+    const mover: Entity = {
+      ...entity('mover', { x: 0, y: 0, w: 10, h: 10 }),
+      components: {
+        ...entity('mover').components,
+        animator: { clipIds: ['walk'], autoPlay: true },
+        collider: { shape: 'box', offsetX: 0, offsetY: 0, isTrigger: false },
+      },
+    };
+    const wall = entity('wall', { x: 40, y: 0, w: 10, h: 10 });
+    const wallSolid: Entity = {
+      ...wall,
+      components: {
+        ...wall.components,
+        collider: { shape: 'box', offsetX: 0, offsetY: 0, isTrigger: true },
+      },
+    };
+    return { id: 's', name: 'S', entities: [mover, wallSolid], w: 200, h: 100 };
+  };
+
+  const moverSystem: System = (world, dt) => ({
+    ...world,
+    entities: world.entities.map((e) =>
+      e.id === 'mover'
+        ? { ...e, components: { ...e.components, transform: { ...e.components.transform, x: e.components.transform.x + dt * 30 } } }
+        : e,
+    ),
+  });
+
+  const run = (): string[] => {
+    const systems: System[] = [inputSystem, animatorSystem, moverSystem, transformSystem, collisionSystem];
+    let world = createWorld(buildScene(), [clip]);
+    let clock = createFixedStepClock();
+    const snapshots: string[] = [];
+    for (let i = 0; i < 600; i += 1) {
+      world = withInput(world, {
+        pointer: { x: 0, y: 0, down: false },
+        keys: i % 3 === 0 ? ['ArrowRight'] : [],
+      });
+      const r = advanceFixedStep(world, clock, 1 / 60, systems);
+      world = r.world;
+      clock = r.clock;
+      snapshots.push(
+        JSON.stringify({
+          time: world.time,
+          entities: world.entities,
+          animators: [...world.animators.entries()],
+          transforms: [...world.transforms.entries()],
+          outbox: world.outbox,
+        }),
+      );
+    }
+    return snapshots;
+  };
+
+  it('两次独立运行逐帧快照完全一致，且期间确实发生过碰撞', () => {
+    const a = run();
+    const b = run();
+    expect(a).toEqual(b);
+    expect(a.some((s) => s.includes('"collision"'))).toBe(true);
   });
 });

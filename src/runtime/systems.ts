@@ -14,7 +14,7 @@
 import { anchoredBox } from '../core/geometry';
 import { entitiesInTreeOrder } from '../core/scene-graph';
 import type { Entity } from '../core/types';
-import type { AnimatorState, GameEvent, World, WorldTransform } from './world';
+import type { AnimatorState, GameEvent, System, World, WorldTransform } from './world';
 
 /**
  * 世界变换系统：每帧重建 World.transforms（派生数据，不写组件、不进存档）。
@@ -140,4 +140,102 @@ export function animatorSystem(world: World, dt: number): World {
   }
 
   return { ...world, animators };
+}
+
+/* ── 碰撞（固定步长内运行；只写 outbox，不写 transform）── */
+
+interface ColliderShape {
+  kind: 'box' | 'circle';
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  cx: number;
+  cy: number;
+  r: number;
+}
+
+/** 世界坐标下的碰撞形状：box 用 x/y/w/h，circle 用 cx/cy/r（另一组字段同时填，便于统一输出） */
+function colliderShape(entity: Entity, wt: WorldTransform): ColliderShape | null {
+  const col = entity.components.collider;
+  if (!col) return null;
+  const t = entity.components.transform;
+  const sx = wt.scaleX || 1;
+  const sy = wt.scaleY || 1;
+  if (col.shape === 'circle') {
+    const r = (col.radius ?? Math.min(t.w, t.h) / 2) * Math.max(Math.abs(sx), Math.abs(sy));
+    const cx = wt.x + col.offsetX * sx + wt.w / 2;
+    const cy = wt.y + col.offsetY * sy + wt.h / 2;
+    return { kind: 'circle', x: cx - r, y: cy - r, w: r * 2, h: r * 2, cx, cy, r };
+  }
+  const w = (col.w ?? t.w) * sx;
+  const h = (col.h ?? t.h) * sy;
+  const x = wt.x + col.offsetX * sx;
+  const y = wt.y + col.offsetY * sy;
+  return { kind: 'box', x, y, w, h, cx: x + w / 2, cy: y + h / 2, r: Math.min(Math.abs(w), Math.abs(h)) / 2 };
+}
+
+function intersects(a: ColliderShape, b: ColliderShape): boolean {
+  if (a.kind === 'circle' && b.kind === 'circle') {
+    const dx = a.cx - b.cx;
+    const dy = a.cy - b.cy;
+    const rr = a.r + b.r;
+    return dx * dx + dy * dy <= rr * rr;
+  }
+  if (a.kind === 'circle' || b.kind === 'circle') {
+    const circle = a.kind === 'circle' ? a : b;
+    const box = a.kind === 'circle' ? b : a;
+    const nx = Math.max(box.x, Math.min(circle.cx, box.x + box.w));
+    const ny = Math.max(box.y, Math.min(circle.cy, box.y + box.h));
+    const dx = circle.cx - nx;
+    const dy = circle.cy - ny;
+    return dx * dx + dy * dy <= circle.r * circle.r;
+  }
+  return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+}
+
+/**
+ * 碰撞系统：数组序配对（i < j，不依赖 Map/Set 迭代序或空间索引桶序），
+ * 读 World.transforms 做相交判定，只向 outbox 写 collision 事件，不写 transform
+ * （所以它必须排在 transform 之后，且后面不需要再跑一次 transform）。
+ * 每帧对每个相交对产一条事件；触发器/实体碰撞用 payload.trigger 区分，语义由脚本层定。
+ */
+export function collisionSystem(world: World): World {
+  const colliders: Array<{ entity: Entity; shape: ColliderShape }> = [];
+  for (const entity of world.entities) {
+    if (entity.visible === false) continue;
+    const wt = world.transforms.get(entity.id);
+    if (!wt) continue;
+    const shape = colliderShape(entity, wt);
+    if (shape) colliders.push({ entity, shape });
+  }
+  if (colliders.length < 2) return world;
+
+  const events: GameEvent[] = [];
+  for (let i = 0; i < colliders.length; i += 1) {
+    const a = colliders[i]!;
+    for (let j = i + 1; j < colliders.length; j += 1) {
+      const b = colliders[j]!;
+      if (!intersects(a.shape, b.shape)) continue;
+      events.push({
+        type: 'collision',
+        entityId: a.entity.id,
+        payload: {
+          otherId: b.entity.id,
+          trigger: Boolean(a.entity.components.collider?.isTrigger || b.entity.components.collider?.isTrigger),
+        },
+      });
+    }
+  }
+  if (events.length === 0) return world;
+  return { ...world, outbox: [...world.outbox, ...events] };
+}
+
+/**
+ * 默认系统流水线：input → script（1.5.0 留空）→ animator → transform → collision。
+ * 顺序即语义：transform 是空间查询前置，collision 看本帧全部位移落定后的结果；
+ * 双缓冲只影响同帧状态可见性，不影响触发器语义。
+ */
+export function defaultSystems(): readonly System[] {
+  return [inputSystem, animatorSystem, transformSystem, collisionSystem];
 }
