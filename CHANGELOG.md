@@ -61,6 +61,11 @@
 
 **终签新增测试**（+10）：实体权威性锁（rotation/opacity/locked/visible/anchor/几何逐项跟实体走、非权威字段保留）、projectionLoss 完备性契约（无损集合正向等价 + 有损项逐条命中 + 文本缺色属「物化」非「丢失」）、只读解析器（冻结后 push/sort/reverse 抛 TypeError，含空页面共享数组行为一致）。
 
+### 紧随修订（五轮，2026-12-05 · ElementMeta 泛型化 + 1.4.0 perf 对照登记）
+
+- **`ElementMeta<T>` 泛型化**：`defaults` 从 `Record<string, unknown>` 升为 `Omit<Extract<Element, { type: T }>, keyof BaseElement>`，`ELEMENT_META` 用映射类型 `{ [T in ElementType]: ElementMeta<T> }`。控件新增必填字段而漏配默认值 → **编译错误**（配 `@ts-expect-error` 反向闸门测试）。`scene-graph` 删除 `metaDefault` 的 typeof 技巧，改为直接读取两个具名颜色常量（schema 单一事实源，零 cast）；button 投影 `radius` 回落正式改为中性值 **0**。
+- **1.4.0 perf 对照项登记**（本轮不改代码，按评审意见记入下一版对照）：`query()` 每次调用新建数组——systems 每帧按组件查询会产生多次 10k 级分配，接入 1.4.0 时与 `npm run perf` 基线（10k 实体 avg 1.33 ms/帧 / p95 3.14 / 峰值堆 43.6 MB）对照归属；同期评估 `resolvePage` 与投影路径的每帧开销（当前已有数组身份 memo 兜底）。
+
 ## [1.2.0] — 2026-12-04 · 组件复用（符号系统）
 
 针对 [docs/module-gaps.md](docs/module-gaps.md) 第一梯队 #4 的落地：一个按钮样式改一处、全站实例即时生效——「符号 + 实例覆盖」的 Figma 式复用落到本项目的扁平文档模型。

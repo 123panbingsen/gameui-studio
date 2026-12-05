@@ -369,16 +369,17 @@ export interface GameUIDoc {
   animations?: AnimationClip[];
 }
 
-/** 每个类型元信息。
+/** 每个类型的元信息。
  *  注意 defaults 的语义：**创建新元素时的初始值**，不是投影缺字段时的回落值。
- *  回落请用中性值（如 radius 0），不要从 defaults 取——否则会凭空给实体造出从未声明的样式。 */
-export interface ElementMeta {
+ *  投影回落请用中性值（如 radius 0），不要从 defaults 取——否则会凭空造出从未声明的样式。
+ *  泛型约束保证：某控件新增必填字段时，这里漏配默认值会当场编译报错。 */
+export interface ElementMeta<T extends ElementType = ElementType> {
   defaultName: string;
   icon: string;
-  defaults: Record<string, unknown>;
+  defaults: Omit<Extract<Element, { type: T }>, keyof BaseElement>;
 }
 
-export const ELEMENT_META: Record<ElementType, ElementMeta> = {
+export const ELEMENT_META: { [T in ElementType]: ElementMeta<T> } = {
   rect: {
     defaultName: '矩形',
     icon: '▭',

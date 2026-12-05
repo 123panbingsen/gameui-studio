@@ -203,3 +203,13 @@ perf: avg 1.334 ms/帧 @10k 实体（p95 3.14，峰值堆 43.6 MB；三轮 1.123
 3. **reparent 按父分组重编号 order**
 
 前两件未落地前，systems 不开始写。
+
+## 1.4.0 perf 对照项（本轮登记，不改代码）
+
+| 项 | 现状 | 对照方式 |
+|---|---|---|
+| `query()` 每帧分配 | 每次调用 `filter` 新建数组；systems 每帧可能多次 10k 级分配 | 接入 systems 后用 `npm run perf` 复跑，与 1.3.0 基线（10k 实体 × 600 帧 × 3 系统：avg 1.33 ms / p95 3.14 / 峰值堆 43.6 MB）对照，判断回归归属 |
+| 投影路径每帧开销 | 已有数组身份 WeakMap memo + Object.freeze 兜底 | 同上；若 entities-native 页进入渲染循环，观察 miss 率 |
+| `resolvePage` 击穿 | store.page 已加 memo | 同上 |
+
+另：`createElement` 内保留单层 `as Element` 断言——`overrides` 为动态表单用的松散记录，合并结果无法静态收敛；必填默认值的完整性已由 `ElementMeta<T>` 泛型在类型层兜住，故不再做强类型化改签名（会涟漪到全部调用点）。

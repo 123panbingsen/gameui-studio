@@ -1,13 +1,26 @@
 import { describe, it, expect } from 'vitest';
 import { IdGen } from '../src/core/id';
 import { createDemoDoc, createElement, updateElement, deleteElement, hitTest, serialize, deserialize, findPage } from '../src/core/doc';
-import type { GameUIDoc } from '../src/core/types';
+import type { ElementMeta, GameUIDoc } from '../src/core/types';
+import { ELEMENT_META, ELEMENT_TYPES } from '../src/core/types';
 
 function demo(): GameUIDoc {
   return createDemoDoc(new IdGen(() => 0.42));
 }
 
 describe('doc', () => {
+  it('ELEMENT_META 泛型闸门：控件新增必填字段而漏配默认值必须编译失败', () => {
+    // 正向：七种控件都满足 ElementMeta<T>['defaults'] 约束（编译通过即证明 defaults 完整）
+    for (const t of ELEMENT_TYPES) {
+      expect(ELEMENT_META[t].defaults).toBeTypeOf('object');
+      expect(ELEMENT_META[t].defaultName.length).toBeGreaterThan(0);
+    }
+    // 反向：rect 的 defaults 缺必填 radius 会被类型拒绝
+    // @ts-expect-error 缺少 radius 必须编译失败（schema 单一事实源护栏）
+    const badRect: ElementMeta<'rect'> = { defaultName: 'x', icon: 'x', defaults: { fill: '#fff' } };
+    void badRect;
+  });
+
   it('createDemoDoc 结构完整且确定性', () => {
     const a = demo();
     const b = demo();

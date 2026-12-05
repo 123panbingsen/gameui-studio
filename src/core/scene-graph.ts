@@ -210,14 +210,10 @@ export function resolveElements(page: Page): readonly Element[] {
 
 type ElementBaseFields = Omit<BaseElement, 'type'>;
 
-/** ELEMENT_META defaults 的类型安全读取。
- *  用途**仅限「颜色」这类无中性值的字段**（回落到 schema 定义合理）；
- *  radius / strokeWidth 等有中性值的量必须用中性值回落（0 / 1），不得凭空造样式。
- *  实现上用 typeof 比较，对 boolean / undefined 无效——不要用它读 bold 之类。 */
-function metaDefault<T>(type: ElementType, key: string, fallback: T): T {
-  const v = ELEMENT_META[type].defaults[key];
-  return (typeof v === typeof fallback ? (v as T) : fallback);
-}
+/** 投影默认色的单一事实源（仅颜色这类无中性值的字段允许回落 schema 定义；
+ *  radius / strokeWidth 等有中性值的量一律回落中性值，不编造样式） */
+const DEFAULT_TEXT_COLOR = ELEMENT_META.text.defaults.color;
+const DEFAULT_BUTTON_TEXT_COLOR = ELEMENT_META.button.defaults.textColor;
 
 /** 几何/可见性以实体 transform 为准的公共字段 */
 function baseFrom(e: Entity): ElementBaseFields {
@@ -282,8 +278,8 @@ function projectComponents(e: Entity, base: ElementBaseFields): Element {
       type: 'button',
       label: text.content,
       fill: shape.fill,
-      textColor: text.color ?? metaDefault('button', 'textColor', '#04140a'),
-      radius: radius ?? metaDefault('button', 'radius', 10),
+      textColor: text.color ?? DEFAULT_BUTTON_TEXT_COLOR,
+      radius: radius ?? 0,
       fontSize: text.fontSize,
     };
     return el;
@@ -324,7 +320,7 @@ function projectComponents(e: Entity, base: ElementBaseFields): Element {
       type: 'text',
       text: text.content,
       fontSize: text.fontSize,
-      color: text.color ?? metaDefault('text', 'color', '#e8ece8'),
+      color: text.color ?? DEFAULT_TEXT_COLOR,
       ...(text.bold ? { bold: true } : {}),
       ...(text.align ? { align: text.align } : {}),
     };
