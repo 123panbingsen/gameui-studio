@@ -387,6 +387,41 @@ describe('resolveEntities / resolveElements 双解析器', () => {
     const page = { id: 'p', name: 'P', w: 100, h: 100, bg: '#000', elements: els };
     expect(resolveElements(page)).toBe(els);
   });
+
+  it('元素页 id 序列回归锁：树序改造不影响数组序', () => {
+    const els = [el('rect', { fill: '#000', radius: 0 }), el('text'), el('button')];
+    const page: Page = { id: 'p', name: 'P', w: 100, h: 100, bg: '#000', elements: els };
+    expect(resolveElements(page).map((e) => e.id)).toEqual(els.map((e) => e.id));
+  });
+
+  it('实体页投影按树序：rootsOf → childrenOf DFS，父在子前', () => {
+    const page: EntityPage = {
+      id: 'p', name: 'P', w: 100, h: 100, bg: '#000', model: 'entities',
+      entities: [
+        native('child', { parentId: 'parent', order: 0 }),
+        native('root2'),
+        native('parent'),
+        native('root1'),
+      ],
+    };
+    expect(resolveElements(page).map((e) => e.id)).toEqual(['root2', 'parent', 'child', 'root1']);
+  });
+
+  it('实体页孤儿按根参与树序投影（不静默消失）', () => {
+    const page: EntityPage = {
+      id: 'p', name: 'P', w: 100, h: 100, bg: '#000', model: 'entities',
+      entities: [native('orphan', { parentId: 'missing' }), native('root')],
+    };
+    expect(resolveElements(page).map((e) => e.id)).toEqual(['orphan', 'root']);
+  });
+
+  it('防御性 seen：已有环的坏图投影不挂死且每个实体只出现一次', () => {
+    const page: EntityPage = {
+      id: 'p', name: 'P', w: 100, h: 100, bg: '#000', model: 'entities',
+      entities: [native('a', { parentId: 'b' }), native('b', { parentId: 'a' }), native('root')],
+    };
+    expect(resolveElements(page).map((e) => e.id)).toEqual(['root', 'a', 'b']);
+  });
 });
 
 describe('entityToElement 投影（entities-native 过渡视图）', () => {

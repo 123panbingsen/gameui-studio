@@ -350,16 +350,39 @@ export function resolveEntities(page: Page): readonly Entity[] {
 }
 
 /**
+ * 实体树的绘制序：rootsOf → childrenOf 深度优先（父在子前）。
+ * 合法文档是无环森林；seen 是防御——外部直接构造的坏图不能把投影拖进死循环，
+ * 坏图应在 deserialize / 系统启动前被 validateEntityGraph 拦住。
+ */
+function entitiesInTreeOrder(entities: readonly Entity[]): Entity[] {
+  const ordered: Entity[] = [];
+  const seen = new Set<string>();
+  const visit = (entity: Entity): void => {
+    if (seen.has(entity.id)) return;
+    seen.add(entity.id);
+    ordered.push(entity);
+    for (const child of childrenOf(entities, entity.id)) visit(child);
+  };
+  for (const root of rootsOf(entities)) visit(root);
+  // 坏图兜底：环上节点不可达任何根，按数组序补在末尾（不让实体静默消失）；
+  // seen 保证每个 id 只投影一次，递归必然终止
+  for (const entity of entities) {
+    if (!seen.has(entity.id)) visit(entity);
+  }
+  return ordered;
+}
+
+/**
  * 元素视图单一消费入口（只读，renderer / exporters / IR 过渡期统一走这里）：
  * - element-native 页面：原样返回事实数据
- * - entities-native 页面：投影 + memo（冻结；渲染循环每帧调用，不做重复分配）
+ * - entities-native 页面：按树序投影 + memo（冻结；渲染循环每帧调用，不做重复分配）
  */
 export function resolveElements(page: Page): readonly Element[] {
   if (isElementNative(page)) return page.elements;
   const src: readonly Entity[] = page.entities;
   const cached = elementsMemo.get(src);
   if (cached) return cached;
-  const elements: readonly Element[] = Object.freeze(src.map(entityToElement));
+  const elements: readonly Element[] = Object.freeze(entitiesInTreeOrder(src).map(entityToElement));
   elementsMemo.set(src, elements);
   return elements;
 }
