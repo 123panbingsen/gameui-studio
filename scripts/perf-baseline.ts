@@ -6,7 +6,7 @@
  * 运行：npm run perf（经 esbuild 打包到 .runtime/ 后执行，产物不入库）
  */
 import { createWorld, stepWorld, pushEvent, isKeyDown, type System, type World } from '../src/runtime/world';
-import { elementsToEntities } from '../src/core/scene-graph';
+import { elementsToEntities, query } from '../src/core/scene-graph';
 import type { Entity, Scene } from '../src/core/types';
 
 const ENTITY_COUNT = 10_000;
@@ -44,14 +44,11 @@ const integrate: System = (world, dt) => ({
   })),
 });
 
-/** 帧系统 2：按组件查询（模拟碰撞宽相遍历） */
-const broadphase: System = (world) => {
-  let candidates = 0;
-  for (const e of world.entities) {
-    if (e.components.collider !== undefined || e.components.sprite !== undefined) candidates++;
-  }
-  return { ...world, save: { candidates } };
-};
+/** 帧系统 2：按组件查询（query 每帧全量 filter 的分配路径纳入基线） */
+const broadphase: System = (world) => ({
+  ...world,
+  save: { candidates: query(world.entities, 'collider', 'sprite').length },
+});
 
 /** 帧系统 3：读 inbox + 产 outbox 事件（双缓冲路径） */
 const events: System = (world) => {
