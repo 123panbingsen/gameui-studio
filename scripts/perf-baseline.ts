@@ -66,33 +66,63 @@ const systems = [integrate, broadphase, events];
 let world = createWorld(scene);
 for (let i = 0; i < 30; i++) world = stepWorld(world, DT, systems);
 
-world = createWorld(scene);
-const durations: number[] = [];
-let peakHeap = process.memoryUsage().heapUsed;
-for (let i = 0; i < FRAMES; i++) {
-  const t0 = performance.now();
-  world = stepWorld(world, DT, systems);
-  durations.push(performance.now() - t0);
-  const heap = process.memoryUsage().heapUsed;
-  if (heap > peakHeap) peakHeap = heap;
+/** 单轮：重建世界后跑 FRAMES 帧，返回本轮统计 */
+function runRound(): { avg: number; p50: number; p95: number; peakHeapMB: number } {
+  world = createWorld(scene);
+  const durations: number[] = [];
+  let peakHeap = process.memoryUsage().heapUsed;
+  for (let i = 0; i < FRAMES; i++) {
+    const t0 = performance.now();
+    world = stepWorld(world, DT, systems);
+    durations.push(performance.now() - t0);
+    const heap = process.memoryUsage().heapUsed;
+    if (heap > peakHeap) peakHeap = heap;
+  }
+
+  durations.sort((a, b) => a - b);
+  const avg = durations.reduce((s, d) => s + d, 0) / durations.length;
+  return {
+    avg,
+    p50: durations[Math.floor(durations.length * 0.5)]!,
+    p95: durations[Math.floor(durations.length * 0.95)]!,
+    peakHeapMB: Math.round((peakHeap / 1024 / 1024) * 10) / 10,
+  };
 }
 
-durations.sort((a, b) => a - b);
-const avg = durations.reduce((s, d) => s + d, 0) / durations.length;
-const p50 = durations[Math.floor(durations.length * 0.5)]!;
-const p95 = durations[Math.floor(durations.length * 0.95)]!;
+/** 3 轮取中位数：单次运行的噪声可达 ±20%，基线必须自证分辨力 */
+const ROUNDS = 3;
+const rounds = Array.from({ length: ROUNDS }, () => runRound());
+
+function median(xs: number[]): number {
+  const sorted = [...xs].sort((a, b) => a - b);
+  return sorted[Math.floor(sorted.length / 2)]!;
+}
+
+function stddev(xs: number[]): number {
+  const mean = xs.reduce((s, x) => s + x, 0) / xs.length;
+  return Math.sqrt(xs.reduce((s, x) => s + (x - mean) ** 2, 0) / xs.length);
+}
+
+const round1 = (n: number): number => Math.round(n * 1000) / 1000;
+const avgValues = rounds.map((r) => r.avg);
+const p95Values = rounds.map((r) => r.p95);
 
 const report = {
   suite: 'world-step-baseline',
   entities: ENTITY_COUNT,
   frames: FRAMES,
   systems: systems.length,
-  avgMsPerFrame: Math.round(avg * 1000) / 1000,
-  p50MsPerFrame: Math.round(p50 * 1000) / 1000,
-  p95MsPerFrame: Math.round(p95 * 1000) / 1000,
-  peakHeapMB: Math.round((peakHeap / 1024 / 1024) * 10) / 10,
+  rounds: ROUNDS,
+  avgMsPerFrame: round1(median(avgValues)),
+  avgStdDev: round1(stddev(avgValues)),
+  p50MsPerFrame: round1(median(rounds.map((r) => r.p50))),
+  p95MsPerFrame: round1(median(p95Values)),
+  p95StdDev: round1(stddev(p95Values)),
+  peakHeapMB: Math.max(...rounds.map((r) => r.peakHeapMB)),
+  perRoundAvg: avgValues.map(round1),
   node: process.version,
 };
 
 console.log(JSON.stringify(report));
 // 非阻塞指标：只输出不设门限；1.4.0 起与本次数值对照判断回归归属
+// 分辨力：三轮 avg 标准差 <5% 时，5% 以上回归可归因；标准差过大时先查机器负载再谈归属
