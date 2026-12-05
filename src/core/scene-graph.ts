@@ -354,7 +354,7 @@ export function resolveEntities(page: Page): readonly Entity[] {
  * 合法文档是无环森林；seen 是防御——外部直接构造的坏图不能把投影拖进死循环，
  * 坏图应在 deserialize / 系统启动前被 validateEntityGraph 拦住。
  */
-function entitiesInTreeOrder(entities: readonly Entity[]): Entity[] {
+export function entitiesInTreeOrder(entities: readonly Entity[]): Entity[] {
   const ordered: Entity[] = [];
   const seen = new Set<string>();
   const visit = (entity: Entity): void => {

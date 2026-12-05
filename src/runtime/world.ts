@@ -24,6 +24,22 @@ export interface GameEvent {
   payload?: Record<string, unknown>;
 }
 
+/**
+ * 世界变换（每帧派生，transformSystem 重建，不写回组件、不进存档）：
+ * - transformSystem 之前的系统读到的是**上一帧**的值；脚本要读当前位置请读 transform 局部值
+ * - collision / 命中测试 / 渲染（实体路径）只读本表
+ * - w/h 是含累积缩放的最终世界尺寸；scaleX/Y 保留累积缩放供文字/九宫格使用
+ */
+export interface WorldTransform {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  rotation: number;
+  scaleX: number;
+  scaleY: number;
+}
+
 export interface World {
   entities: Entity[];
   /** 累计运行秒数 */
@@ -35,6 +51,10 @@ export interface World {
   outbox: GameEvent[];
   /** 存档可见状态（跨帧持久，1.6.0 接存档序列化） */
   save: Record<string, unknown>;
+  /** 世界视口：设计稿尺寸（根锚点 design 基准）与运行时尺寸（预览分辨率 / stretch 基准） */
+  viewport: { designW: number; designH: number; w: number; h: number };
+  /** 本帧派生世界变换（transformSystem 重建；1.6.0 存档跳过此表） */
+  transforms: ReadonlyMap<string, WorldTransform>;
 }
 
 /** 系统：World → World 纯函数，按注册顺序执行（顺序只影响同帧状态可见性，不影响触发器语义） */
@@ -43,6 +63,8 @@ export type System = (world: World, dt: number) => World;
 /** 从编辑态场景构建初始世界：实体/组件袋/transform 逐层拷贝，编辑区后续修改不渗入运行时。
  *  更深对象（anchor.margin、nineSlice 等）按「系统只整体替换」约定共享。 */
 export function createWorld(scene: Scene): World {
+  const designW = scene.w ?? 0;
+  const designH = scene.h ?? 0;
   return {
     entities: scene.entities.map((e) => ({
       ...e,
@@ -53,6 +75,8 @@ export function createWorld(scene: Scene): World {
     inbox: [],
     outbox: [],
     save: {},
+    viewport: { designW, designH, w: designW, h: designH },
+    transforms: new Map(),
   };
 }
 
@@ -76,4 +100,42 @@ export function stepWorld(world: World, dt: number, systems: readonly System[] =
   let w: World = { ...world, time: world.time + dt, inbox: world.outbox, outbox: [] };
   for (const system of systems) w = system(w, dt);
   return w;
+}
+
+/* ── 帧循环入口：dt 钳制 + 固定步长（1.4.0）── */
+
+/** 单帧 dt 上限：切标签页回来一次 dt 可能是数秒，animator 跳帧 / collision 穿透 / everyFrame 堆积；
+ *  统一钳到 0.1s（最低 10fps 等效步长），钳掉的时间直接丢弃、不补帧 */
+export const MAX_FRAME_DT = 0.1;
+
+/** 固定步长累加器（物理/碰撞以 1/60 推进，渲染用可变 dt 插值） */
+export interface FixedStepClock {
+  accumulator: number;
+}
+
+export function createFixedStepClock(): FixedStepClock {
+  return { accumulator: 0 };
+}
+
+/**
+ * 可变显示帧 → 固定步长推进（**调用方**使用；stepWorld 保持纯函数，内建钳制会破坏可回放性）：
+ * - rawDt 先钳到 MAX_FRAME_DT
+ * - 以 fixedDt（缺省 1/60）为步长反复 stepWorld；返回剩余 alpha 供渲染插值
+ * - alpha ∈ [0, 1)，表示当前显示时刻落在两个固定步之间的比例
+ */
+export function advanceFixedStep(
+  world: World,
+  clock: FixedStepClock,
+  rawDt: number,
+  systems: readonly System[],
+  fixedDt = 1 / 60,
+): { world: World; clock: FixedStepClock; alpha: number } {
+  const clamped = Math.max(0, Math.min(rawDt, MAX_FRAME_DT));
+  let accumulator = clock.accumulator + clamped;
+  let next = world;
+  while (accumulator >= fixedDt) {
+    next = stepWorld(next, fixedDt, systems);
+    accumulator -= fixedDt;
+  }
+  return { world: next, clock: { accumulator }, alpha: accumulator / fixedDt };
 }
