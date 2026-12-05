@@ -8,7 +8,9 @@
  * - 视觉样式（fill/textColor/radius/fontSize/text/label/states/nineSlice…）：模板为基线
  * - w/h：模板尺寸仅在实例未显式给出时作为缺省（创建实例时通常已拷贝，因此等价实例优先）
  */
-import type { ComponentDef, Element, GameUIDoc, Page } from './types';
+import type { ComponentDef, Element, ElementPage, GameUIDoc, Page } from './types';
+import { isElementNative } from './types';
+import { resolveElements } from './scene-graph';
 
 /** 拆分：哪些字段永远属于实例（放置/身份/行为），不得被模板覆盖 */
 const INSTANCE_FIELDS: ReadonlySet<string> = new Set([
@@ -61,23 +63,31 @@ export function resolveElement(el: Element, components: readonly ComponentDef[] 
   return merged as unknown as Element;
 }
 
-/** 解析整页：实例物化为完整元素，导出器/渲染器零改动消费 */
-export function resolvePage(page: Page, components: readonly ComponentDef[] | undefined): Page {
-  if (!components?.length || !page.elements.some((e) => e.componentId)) return page;
-  return { ...page, elements: page.elements.map((e) => resolveElement(e, components)) };
+/** 解析整页：实例物化为完整元素，导出器/渲染器零改动消费。
+ *  返回元素原生视图：entity-native 页先经 resolveElements 投影（1.4.0 过渡桥）。 */
+export function resolvePage(page: Page, components: readonly ComponentDef[] | undefined): ElementPage {
+  const elements = resolveElements(page);
+  if (!components?.length || !elements.some((e) => e.componentId)) {
+    return isElementNative(page) ? page : { ...pageBase(page), elements: [...elements] };
+  }
+  return { ...pageBase(page), elements: elements.map((e) => resolveElement(e, components)) };
+}
+
+function pageBase(page: Page): Pick<Page, 'id' | 'name' | 'w' | 'h' | 'bg'> {
+  return { id: page.id, name: page.name, w: page.w, h: page.h, bg: page.bg };
 }
 
 /** 便捷入口：文档 → 当前页解析（MCP / CLI 等外部调用用） */
-export function resolveDocPage(doc: GameUIDoc, pageId: string): Page | undefined {
+export function resolveDocPage(doc: GameUIDoc, pageId: string): ElementPage | undefined {
   const page = doc.pages.find((p) => p.id === pageId);
   return page ? resolvePage(page, doc.components) : undefined;
 }
 
-/** 找出组件的全部实例（跨页） */
+/** 找出组件的全部实例（跨页；entity-native 页按投影视图识别） */
 export function instancesOfComponent(doc: GameUIDoc, componentId: string): { pageId: string; el: Element }[] {
   const out: { pageId: string; el: Element }[] = [];
   for (const p of doc.pages) {
-    for (const el of p.elements) {
+    for (const el of resolveElements(p)) {
       if (el.componentId === componentId) out.push({ pageId: p.id, el });
     }
   }

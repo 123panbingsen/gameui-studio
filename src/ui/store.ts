@@ -4,7 +4,8 @@
  */
 import { IdGen } from '../core/id';
 import { History } from '../core/history';
-import type { GameUIDoc, Page, Element, ElementType, Asset } from '../core/types';
+import type { GameUIDoc, Page, ElementPage, Element, ElementType, Asset } from '../core/types';
+import { isElementNative } from '../core/types';
 import {
   createDemoDoc,
   findPage,
@@ -130,9 +131,9 @@ export class EditorStore {
   /** 解析页缓存：resolvePage 对含组件实例的页每次产出新 elements 数组，
    *  不缓存会击穿下游所有基于数组身份的 memo（如 scene-graph 的实体派生缓存）。
    *  键为 doc/pageId 身份——store 变更一律经 mutate() 换 doc 引用，天然失效。 */
-  private resolvedPageCache: { doc: GameUIDoc; pageId: string; page: Page } | null = null;
+  private resolvedPageCache: { doc: GameUIDoc; pageId: string; page: ElementPage } | null = null;
 
-  get page(): Page {
+  get page(): ElementPage {
     const c = this.resolvedPageCache;
     if (c && c.doc === this.doc && c.pageId === this.currentPageId) return c.page;
     const p = findPage(this.doc, this.currentPageId);
@@ -147,6 +148,35 @@ export class EditorStore {
     const p = findPage(this.doc, this.currentPageId);
     if (!p) throw new Error('currentPageId invalid');
     return p;
+  }
+
+  /** 编辑闸门：编辑器只处理元素原生页（实体页经 1.4.0 转换工具后才可编辑） */
+  private get editPage(): ElementPage {
+    const p = this.rawPage;
+    if (!isElementNative(p)) {
+      throw new Error('当前页是实体原生页，编辑器暂不支持直接编辑元素（需先转换为元素页）');
+    }
+    return p;
+  }
+
+  /** 改写当前页元素（编辑路径统一入口，保证只命中事实源页面） */
+  private withElements(fn: (els: Element[]) => Element[]): GameUIDoc {
+    const page = this.editPage;
+    return {
+      ...this.doc,
+      pages: this.doc.pages.map((p) => (p.id === page.id ? { ...page, elements: fn(page.elements) } : p)),
+    };
+  }
+
+  /** 整页内容替换（AI 批量改写用）：元素整体更换 + 可选背景 */
+  replacePageContent(els: Element[], bg?: string): void {
+    this.doc = this.withElements(() => els);
+    if (bg !== undefined) {
+      this.doc = {
+        ...this.doc,
+        pages: this.doc.pages.map((p) => (p.id === this.currentPageId ? { ...p, bg } : p)),
+      };
+    }
   }
 
   /** 选中元素（已解析：实例显示模板样式 + 覆盖） */
@@ -307,7 +337,7 @@ export class EditorStore {
   createComponentFromSelection(name?: string): string | null {
     const id = this.selectedIds[0];
     if (!id) return null;
-    const raw = this.rawPage.elements.find((e) => e.id === id);
+    const raw = this.editPage.elements.find((e) => e.id === id);
     if (!raw) return null;
     const { doc, componentId } = createComponentFrom(this.doc, this.currentPageId, id, this.ids, name);
     this.doc = doc;
@@ -376,14 +406,9 @@ export class EditorStore {
   updateMany(ids: readonly string[], patch: Record<string, unknown>): void {
     if (ids.length === 0) return;
     const set = new Set(ids);
-    this.doc = {
-      ...this.doc,
-      pages: this.doc.pages.map((p) =>
-        p.id === this.currentPageId
-          ? { ...p, elements: p.elements.map((e) => (set.has(e.id) ? ({ ...e, ...patch } as Element) : e)) }
-          : p,
-      ),
-    };
+    this.doc = this.withElements((els) =>
+      els.map((e) => (set.has(e.id) ? ({ ...e, ...patch } as Element) : e)),
+    );
     this.commit();
   }
 
@@ -395,12 +420,7 @@ export class EditorStore {
   deleteSelected(): void {
     if (!this.hasSelection) return;
     const set = new Set(this.selectedIds);
-    this.doc = {
-      ...this.doc,
-      pages: this.doc.pages.map((p) =>
-        p.id === this.currentPageId ? { ...p, elements: p.elements.filter((e) => !set.has(e.id)) } : p,
-      ),
-    };
+    this.doc = this.withElements((els) => els.filter((e) => !set.has(e.id)));
     this.selectedIds = [];
     this.commit();
   }
@@ -408,7 +428,7 @@ export class EditorStore {
   duplicateSelected(): void {
     if (!this.hasSelection) return;
     const set = new Set(this.selectedIds);
-    const copies = this.rawPage.elements
+    const copies = this.editPage.elements
       .filter((e) => set.has(e.id))
       .map((e) => ({
         ...structuredClone(e),
@@ -417,12 +437,7 @@ export class EditorStore {
         y: e.y + 20,
         name: `${e.name} 副本`,
       }));
-    this.doc = {
-      ...this.doc,
-      pages: this.doc.pages.map((p) =>
-        p.id === this.currentPageId ? { ...p, elements: [...p.elements, ...copies] } : p,
-      ),
-    };
+    this.doc = this.withElements((els) => [...els, ...copies]);
     this.selectedIds = copies.map((c) => c.id);
     this.commit();
   }
@@ -441,12 +456,7 @@ export class EditorStore {
   paste(): void {
     if (!this.clipboardRef) return;
     const pasted = pasteElements(this.clipboardRef, this.ids);
-    this.doc = {
-      ...this.doc,
-      pages: this.doc.pages.map((p) =>
-        p.id === this.currentPageId ? { ...p, elements: [...p.elements, ...pasted] } : p,
-      ),
-    };
+    this.doc = this.withElements((els) => [...els, ...pasted]);
     this.selectedIds = pasted.map((e) => e.id);
     this.commit();
   }
@@ -459,25 +469,17 @@ export class EditorStore {
       ? { x: 0, y: 0, w: this.page.w, h: this.page.h }
       : (boundsOf(sel) as { x: number; y: number; w: number; h: number });
     const patches = alignPatches(sel, ref, mode);
-    this.doc = {
-      ...this.doc,
-      pages: this.doc.pages.map((p) =>
-        p.id === this.currentPageId
-          ? {
-              ...p,
-              elements: p.elements.map((e) => {
-                const patch = patches.get(e.id);
-                if (!patch) return e;
-                return {
-                  ...e,
-                  x: patch.x !== undefined ? Math.round(patch.x) : e.x,
-                  y: patch.y !== undefined ? Math.round(patch.y) : e.y,
-                } as Element;
-              }),
-            }
-          : p,
-      ),
-    };
+    this.doc = this.withElements((els) =>
+      els.map((e) => {
+        const patch = patches.get(e.id);
+        if (!patch) return e;
+        return {
+          ...e,
+          x: patch.x !== undefined ? Math.round(patch.x) : e.x,
+          y: patch.y !== undefined ? Math.round(patch.y) : e.y,
+        } as Element;
+      }),
+    );
     this.commit();
   }
 
@@ -486,45 +488,31 @@ export class EditorStore {
     const sel = this.selection;
     const ref = boundsOf(sel) as { x: number; y: number; w: number; h: number };
     const patches = distributePatches(sel, axis, ref);
-    this.doc = {
-      ...this.doc,
-      pages: this.doc.pages.map((p) =>
-        p.id === this.currentPageId
-          ? {
-              ...p,
-              elements: p.elements.map((e) => {
-                const patch = patches.get(e.id);
-                if (!patch) return e;
-                return {
-                  ...e,
-                  x: patch.x !== undefined ? patch.x : e.x,
-                  y: patch.y !== undefined ? patch.y : e.y,
-                } as Element;
-              }),
-            }
-          : p,
-      ),
-    };
+    this.doc = this.withElements((els) =>
+      els.map((e) => {
+        const patch = patches.get(e.id);
+        if (!patch) return e;
+        return {
+          ...e,
+          x: patch.x !== undefined ? patch.x : e.x,
+          y: patch.y !== undefined ? patch.y : e.y,
+        } as Element;
+      }),
+    );
     this.commit();
   }
 
   zorder(action: ZAction): void {
     if (!this.hasSelection) return;
     const next = reorder(this.page.elements, this.selectedIds, action);
-    this.doc = {
-      ...this.doc,
-      pages: this.doc.pages.map((p) => (p.id === this.currentPageId ? { ...p, elements: next } : p)),
-    };
+    this.doc = this.withElements(() => next);
     this.commit();
   }
 
   /** 图层拖动排序：传入新顺序（自上而下）后翻转回绘制顺序 */
   reorderLayers(topDownIds: readonly string[]): void {
     const next = reorderByIds(this.page.elements, [...topDownIds].reverse());
-    this.doc = {
-      ...this.doc,
-      pages: this.doc.pages.map((p) => (p.id === this.currentPageId ? { ...p, elements: next } : p)),
-    };
+    this.doc = this.withElements(() => next);
     this.commit();
   }
 
@@ -532,14 +520,9 @@ export class EditorStore {
   nudge(dx: number, dy: number): void {
     if (!this.hasSelection) return;
     const set = new Set(this.selectedIds);
-    this.doc = {
-      ...this.doc,
-      pages: this.doc.pages.map((p) =>
-        p.id === this.currentPageId
-          ? { ...p, elements: p.elements.map((e) => (set.has(e.id) ? { ...e, x: e.x + dx, y: e.y + dy } : e)) }
-          : p,
-      ),
-    };
+    this.doc = this.withElements((els) =>
+      els.map((e) => (set.has(e.id) ? { ...e, x: e.x + dx, y: e.y + dy } : e)),
+    );
     this.commit();
   }
 

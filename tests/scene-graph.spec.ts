@@ -4,7 +4,7 @@
 import { describe, it, expect } from 'vitest';
 import { IdGen } from '../src/core/id';
 import { createElement, createDemoDoc, deserialize, serialize } from '../src/core/doc';
-import type { ButtonElement, Element, Entity, GameUIDoc, NativeEntity, Page, RectElement, TextElement } from '../src/core/types';
+import type { ButtonElement, Element, Entity, EntityPage, GameUIDoc, NativeEntity, Page, RectElement, TextElement } from '../src/core/types';
 import {
   setComponent,
   removeComponent,
@@ -18,6 +18,7 @@ import {
   entityToElement,
   sourceElementType,
   projectionLoss,
+  isEntityNative,
 } from '../src/core/scene-graph';
 import { getExporters, registerBuiltins } from '../src/exporters/index';
 
@@ -204,8 +205,22 @@ describe('resolveEntities / resolveElements 双解析器', () => {
 
   it('entities-native：直接返回事实数据（同一引用）', () => {
     const ents: NativeEntity[] = [native('e1')];
-    const page: Page = { id: 'p', name: 'P', w: 100, h: 100, bg: '#000', elements: [], model: 'entities', entities: ents };
+    const page: Page = { id: 'p', name: 'P', w: 100, h: 100, bg: '#000', model: 'entities', entities: ents };
     expect(resolveEntities(page)).toBe(ents);
+  });
+
+  it('判别联合类型闸门：elements / entities 互斥只存在于编译期', () => {
+    const ents: NativeEntity[] = [native('a')];
+    const ep: EntityPage = { id: 'p', name: 'P', w: 1, h: 1, bg: '#000', model: 'entities', entities: ents };
+    expect(isEntityNative(ep)).toBe(true);
+
+    // @ts-expect-error entities-native 页面不允许同时持有 elements（单一事实源）
+    const doubleEntity: Page = { id: 'p', name: 'P', w: 1, h: 1, bg: '#000', model: 'entities', entities: ents, elements: [] };
+    void doubleEntity;
+
+    // @ts-expect-error element-native 页面不允许同时持有 entities
+    const doubleElement: Page = { id: 'p', name: 'P', w: 1, h: 1, bg: '#000', elements: [], entities: ents };
+    void doubleElement;
   });
 
   it('resolveElements：element-native 原样返回', () => {
@@ -237,7 +252,7 @@ describe('entityToElement 投影（entities-native 过渡视图）', () => {
   it('resolveElements 对 entities-native 页面投影', () => {
     const page: Page = {
       id: 'p', name: 'P', w: 100, h: 100, bg: '#000',
-      elements: [], model: 'entities',
+      model: 'entities',
       entities: [
         native('img1', {
           components: {
@@ -272,7 +287,7 @@ describe('序列化铁律：派生实体不写盘', () => {
       version: 1,
       name: 'T',
       pages: [{
-        id: 'p1', name: 'P', w: 100, h: 100, bg: '#000', elements: [], model: 'entities',
+        id: 'p1', name: 'P', w: 100, h: 100, bg: '#000', model: 'entities',
         entities: [native('r1', {
           components: {
             transform: { x: 0, y: 0, w: 10, h: 10, rotation: 0, scaleX: 1, scaleY: 1 },
@@ -295,7 +310,7 @@ describe('序列化铁律：派生实体不写盘', () => {
       version: 1,
       name: 'T',
       pages: [{
-        id: 'p1', name: 'P', w: 100, h: 100, bg: '#000', elements: [], model: 'entities',
+        id: 'p1', name: 'P', w: 100, h: 100, bg: '#000', model: 'entities',
         entities: [{
           ...native('e1', {
             components: {
@@ -386,12 +401,13 @@ describe('终签 3 · 投影产物喂六导出器', () => {
     };
     const page: Page = {
       id: 'pg', name: 'Native', w: 200, h: 200, bg: '#000000',
-      elements: [], model: 'entities', entities: [logic],
+      model: 'entities', entities: [logic],
     };
     const projected = resolveElements(page);
     expect(projected[0]).toMatchObject({ type: 'rect', fill: '#000000', opacity: 0 });
     for (const ex of getExporters()) {
-      const r = ex.run({ ...page, elements: projected } as Page);
+      // 导出器自行对 entity-native 页面投影，不再由测试双写 elements
+      const r = ex.run(page);
       expect(r.code).not.toMatch(/NaN/);
       expect(r.code).not.toMatch(/undefined/);
       expect(r.code.toLowerCase()).not.toContain('transparent');
@@ -629,11 +645,13 @@ describe('readonly 解析器（防原地改写污染 memo）', () => {
     expect(() => { (ents as Entity[]).sort(() => 0); }).toThrow(TypeError);
   });
 
-  it('entities-native 空页面返回共享冻结空数组（与有数据页行为一致）', () => {
-    const page: Page = { id: 'p', name: 'P', w: 100, h: 100, bg: '#000', elements: [], model: 'entities' };
+  it('entities-native 空页面直接返回事实数组（单一事实源，不做冻结拷贝）', () => {
+    // 1.4.0：entities 必填，解析器零拷贝返回；冻结语义只约束派生投影
+    const raw: NativeEntity[] = [];
+    const page: Page = { id: 'p', name: 'P', w: 100, h: 100, bg: '#000', model: 'entities', entities: raw };
     const ents = resolveEntities(page);
-    expect(ents).toBe(resolveEntities(page));
-    expect(() => (ents as Entity[]).push(native('x'))).toThrow(TypeError);
+    expect(ents).toBe(raw);
+    expect(resolveEntities(page)).toBe(ents);
   });
 
   it('resolveElements 对 entities-native 结果同样冻结', () => {
@@ -644,7 +662,7 @@ describe('readonly 解析器（防原地改写污染 memo）', () => {
       },
     });
     const page: Page = {
-      id: 'p', name: 'P', w: 100, h: 100, bg: '#000', elements: [], model: 'entities',
+      id: 'p', name: 'P', w: 100, h: 100, bg: '#000', model: 'entities',
       entities: [rect('r1'), rect('r2')],
     };
     const els = resolveElements(page);

@@ -4,6 +4,7 @@
  * 不可变原则贯穿：任何未发生变化的路径一律返回原引用。
  */
 import type { Element, GameUIDoc, InteractionAction } from '../core/types';
+import { resolveElements } from '../core/scene-graph';
 import { resolvePage } from '../core/resolve';
 
 export interface PreviewState {
@@ -31,7 +32,7 @@ export function currentElements(state: PreviewState, doc: GameUIDoc): Element[] 
   const page = doc.pages.find((p) => p.id === state.pageId);
   if (!page) return [];
   const resolved = resolvePage(page, doc.components);
-  return resolved.elements;
+  return [...resolved.elements];
 }
 
 /** 元素是否可见：覆盖表优先，缺省回落 visible !== false */
@@ -73,7 +74,8 @@ export function canBack(state: PreviewState): boolean {
 
 /** 在指定页上查找元素 */
 function findElementOnPage(doc: GameUIDoc, pageId: string, elId: string): Element | undefined {
-  return doc.pages.find((p) => p.id === pageId)?.elements.find((e) => e.id === elId);
+  const page = doc.pages.find((p) => p.id === pageId);
+  return page ? resolveElements(page).find((e) => e.id === elId) : undefined;
 }
 
 /** 执行单个交互动作；动作被忽略时返回原引用 */

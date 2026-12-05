@@ -3,6 +3,7 @@ import { IdGen } from '../src/core/id';
 import { createDemoDoc, createElement } from '../src/core/doc';
 import type { Page } from '../src/core/types';
 import { registerBuiltins, runExporter, getExporters } from '../src/exporters/index';
+import { resolveElements } from '../src/core/scene-graph';
 
 function firstPage(): Page {
   const doc = createDemoDoc(new IdGen(() => 0.42));
@@ -51,7 +52,7 @@ describe('exporters', () => {
     expect(r.code).toContain('horizontal_alignment = 1');
     // 节点数：每个元素一个 node 段 + 根节点
     const nodeCount = (r.code.match(/\[node name=/g) || []).length;
-    expect(nodeCount).toBe(firstPage().elements.length + 1);
+    expect(nodeCount).toBe(resolveElements(firstPage()).length + 1);
   });
 
   it('Web：单文件 HTML 含内联样式', () => {

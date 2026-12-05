@@ -12,12 +12,10 @@
  * - 渲染器/导出器/IR 一律走双解析器，不直接读裸字段
  */
 import type { ButtonElement, ComponentBag, Entity, ElementType, EllipseElement, HotspotElement, ImageElement, Page, RectElement, TextElement } from './types';
-import { ELEMENT_META, ELEMENT_TAG, ELEMENT_TYPES, isElementType } from './types';
+import { ELEMENT_META, ELEMENT_TAG, ELEMENT_TYPES, isElementNative, isElementType, isEntityNative } from './types';
 import type { BaseElement, DerivedEntity, Element } from './types';
-
-/** 模块级空数组：?? [] 每次造新数组会打穿下游任何基于身份的缓存 */
-export const EMPTY_ELEMENTS: readonly Element[] = Object.freeze([]);
-export const EMPTY_ENTITIES: readonly Entity[] = Object.freeze([]);
+/** 页面事实源谓词统一从 types 转出（防 === / !== 判据漂移） */
+export { isElementNative, isEntityNative };
 
 /** 不可变地给实体加/换一个组件（value 收紧为非空：清组件只许走 removeComponent，避免袋里留 undefined 键） */
 export function setComponent<K extends keyof ComponentBag>(
@@ -170,20 +168,15 @@ export function elementsToEntities(elements: readonly Element[]): DerivedEntity[
 const entitiesMemo = new WeakMap<readonly Element[], readonly DerivedEntity[]>();
 const elementsMemo = new WeakMap<readonly Entity[], readonly Element[]>();
 
-/** 页面事实源谓词（统一判据，防 === / !== 漂移） */
-export function isEntityNative(page: Page): boolean {
-  return page.model === 'entities';
-}
-
 /**
  * 实体视图单一消费入口（只读）：
  * - element-native 页面：按 elements 派生并 memo（冻结），结果只读派生、不落 Page、不序列化
- * - entities-native 页面：直接返回事实数据（缺省共享冻结空数组）
+ * - entities-native 页面：直接返回事实数据
  * 需要可变副本的调用方显式 [...resolveEntities(page)]，一眼可见。
  */
 export function resolveEntities(page: Page): readonly Entity[] {
-  if (isEntityNative(page)) return page.entities ?? EMPTY_ENTITIES;
-  const src: readonly Element[] = page.elements ?? EMPTY_ELEMENTS;
+  if (isEntityNative(page)) return page.entities;
+  const src: readonly Element[] = page.elements;
   const cached = entitiesMemo.get(src);
   if (cached) return cached;
   const entities: readonly DerivedEntity[] = Object.freeze(elementsToEntities(src));
@@ -197,8 +190,8 @@ export function resolveEntities(page: Page): readonly Entity[] {
  * - entities-native 页面：投影 + memo（冻结；渲染循环每帧调用，不做重复分配）
  */
 export function resolveElements(page: Page): readonly Element[] {
-  if (!isEntityNative(page)) return page.elements ?? EMPTY_ELEMENTS;
-  const src: readonly Entity[] = page.entities ?? EMPTY_ENTITIES;
+  if (isElementNative(page)) return page.elements;
+  const src: readonly Entity[] = page.entities;
   const cached = elementsMemo.get(src);
   if (cached) return cached;
   const elements: readonly Element[] = Object.freeze(src.map(entityToElement));

@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { IdGen } from '../src/core/id';
-import { createDemoDoc, createElement, appendElement } from '../src/core/doc';
+import { createDemoDoc, createElement, appendElement, updateElement } from '../src/core/doc';
+import { resolveElements } from '../src/core/scene-graph';
 import {
   createComponentFrom,
   updateComponent,
@@ -34,7 +35,7 @@ describe('components', () => {
     expect(def.template.type).toBe('rect');
     expect((def.template as unknown as { fill: string }).fill).toBe('#123456');
     // 原元素成为实例：只留几何 + componentId
-    const inst = next.pages[0]!.elements.find((e) => e.id === elId)!;
+    const inst = resolveElements(next.pages[0]!).find((e) => e.id === elId)!;
     expect(inst.componentId).toBe(componentId);
     expect(inst.x).toBe(100);
   });
@@ -47,7 +48,7 @@ describe('components', () => {
     const styled = updateComponent(next, componentId, {
       template: { ...comps[0]!.template, fill: '#ff0000' } as Element,
     });
-    const inst = styled.pages[0]!.elements.find((e) => e.id === elId)!;
+    const inst = resolveElements(styled.pages[0]!).find((e) => e.id === elId)!;
     const r = resolveElement(inst, styled.components);
     expect((r as unknown as { fill: string }).fill).toBe('#ff0000');
     expect(r.x).toBe(100); // 几何不变
@@ -86,14 +87,14 @@ describe('components', () => {
     const d2 = appendElement(d1, pageId, { ...inst2, fill: '#abcdef' } as Element);
     // 主实例改样式后同步回模板
     const d3 = syncInstanceToComponent(
-      { ...d2, pages: d2.pages.map((p) => (p.id === pageId ? { ...p, elements: p.elements.map((e) => (e.id === elId ? ({ ...e, fill: '#111222' } as Element) : e)) } : p)) } as GameUIDoc,
+      updateElement(d2, pageId, elId, { fill: '#111222' } as Partial<Element>),
       pageId,
       elId,
     );
     const tpl = d3.components!.find((c) => c.id === componentId)!.template as unknown as { fill: string };
     expect(tpl.fill).toBe('#111222');
     // inst2 有自己的覆盖 #abcdef，不受模板更新影响
-    const r = resolveElement(d3.pages[0]!.elements.find((e) => e.id === inst2.id)!, d3.components);
+    const r = resolveElement(resolveElements(d3.pages[0]!).find((e) => e.id === inst2.id)!, d3.components);
     expect((r as unknown as { fill: string }).fill).toBe('#abcdef');
   });
 
@@ -105,9 +106,9 @@ describe('components', () => {
       template: { ...d1.components![0]!.template, fill: '#999999' } as Element,
     });
     // 主实例叠加覆盖
-    const withOver = { ...d2, pages: d2.pages.map((p) => (p.id === pageId ? { ...p, elements: p.elements.map((e) => (e.id === elId ? ({ ...e, fill: '#000000', radius: 99 } as Element) : e)) } : p)) } as GameUIDoc;
+    const withOver = updateElement(d2, pageId, elId, { fill: '#000000', radius: 99 } as Partial<Element>);
     const reset = resetInstanceOverrides(withOver, pageId, elId);
-    const inst = reset.pages[0]!.elements.find((e) => e.id === elId)!;
+    const inst = resolveElements(reset.pages[0]!).find((e) => e.id === elId)!;
     const r = resolveElement(inst, reset.components);
     expect((r as unknown as { fill: string }).fill).toBe('#999999');
     expect((r as unknown as { radius: number }).radius).toBe(12);
@@ -120,7 +121,7 @@ describe('components', () => {
     const { doc, pageId, elId } = build();
     const { doc: d1 } = createComponentFrom(doc, pageId, elId, new IdGen(() => 0.2));
     const detached = detachInstance(d1, pageId, elId);
-    const el = detached.pages[0]!.elements.find((e) => e.id === elId)!;
+    const el = resolveElements(detached.pages[0]!).find((e) => e.id === elId)!;
     expect(el.componentId).toBeUndefined();
     expect((el as unknown as { fill: string }).fill).toBe('#123456'); // 模板样式已物化
   });
@@ -134,7 +135,7 @@ describe('components', () => {
     expect(instancesOfComponent(d2, componentId)).toHaveLength(2);
     const d3 = deleteComponent(d2, componentId);
     expect(d3.components ?? []).toHaveLength(0);
-    const els = d3.pages[0]!.elements.filter((e) => [elId, inst2.id].includes(e.id));
+    const els = resolveElements(d3.pages[0]!).filter((e) => [elId, inst2.id].includes(e.id));
     expect(els).toHaveLength(2);
     for (const e of els) {
       expect(e.componentId).toBeUndefined();
@@ -148,7 +149,7 @@ describe('components', () => {
     const back = deserialize(serialize(d1));
     expect(back.components).toHaveLength(1);
     expect(back.components![0]!.name).toBe('往返组件');
-    expect(back.pages[0]!.elements.find((e) => e.id === elId)!.componentId).toBe(back.components![0]!.id);
+    expect(resolveElements(back.pages[0]!).find((e) => e.id === elId)!.componentId).toBe(back.components![0]!.id);
   });
 
   it('旧文档（无 components 字段）反序列化兼容', () => {
@@ -161,7 +162,7 @@ describe('components', () => {
   it('instanceOverrides 只报与模板的差异', () => {
     const { doc, pageId, elId } = build();
     const { doc: d1 } = createComponentFrom(doc, pageId, elId, new IdGen(() => 0.4));
-    const inst = d1.pages[0]!.elements.find((e) => e.id === elId)!;
+    const inst = resolveElements(d1.pages[0]!).find((e) => e.id === elId)!;
     expect(instanceOverrides(inst, d1.components)).toEqual({});
     const overridden = { ...inst, fill: '#ff00ff' } as Element;
     expect(instanceOverrides(overridden, d1.components)).toEqual({ fill: '#ff00ff' });

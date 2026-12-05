@@ -198,22 +198,32 @@ export type Element =
   | ListElement
   | HotspotElement;
 
-export interface Page {
+export interface PageBase {
   id: string;
   name: string;
   w: number;
   h: number;
   bg: string;
-  elements: Element[];
-  /** 页面事实源标记（缺省 'elements'，旧文档零迁移）：
-   *  - 'elements'：elements 是事实源，entities 只在内存中作为只读派生（memo 缓存），永不写盘
-   *  - 'entities'：entities 是事实源（1.4.0 起「转换为实体页」产出），此时 elements 为投影视图
-   *  每个页面任一时刻只有一个事实源，永不双写；消费端一律走 resolveEntities / resolveElements */
-  model?: 'elements' | 'entities';
-  /** 实体视图：仅 model:'entities' 页面承载事实数据（不得带 legacySource）；
-   *  element-native 页面由 resolveEntities 派生且不序列化 */
-  entities?: NativeEntity[];
 }
+
+/** 元素原生页（旧文档缺省形态，零迁移）：elements 是事实源 */
+export interface ElementPage extends PageBase {
+  model?: 'elements';
+  elements: Element[];
+  /** 派生视图只在内存，不落盘 */
+  entities?: never;
+}
+
+/** 实体原生页：entities 是事实源；元素视图一律走 resolveElements(page) 投影获取，
+ *  页面本体不再携带 elements，双事实源在类型层即被禁止 */
+export interface EntityPage extends PageBase {
+  model: 'entities';
+  entities: NativeEntity[];
+  elements?: never;
+}
+
+/** 页面：判别联合。每个页面任一时刻只有一个事实源，永不双写 */
+export type Page = ElementPage | EntityPage;
 
 /* ── 实体-组件场景图（ECS-lite，1.3.0） ── */
 
@@ -348,6 +358,16 @@ export type DerivedEntity = Entity & { legacySource: Element };
 /** 事实源实体：不得持有溯源。1.4.0 转换工具必须先把 states/interactions/list 等语义
  *  物化为真正的组件、生成可编译的 Element 投影，再剥离 legacySource 入库 */
 export type NativeEntity = Entity & { legacySource?: never };
+
+/** 实体原生页谓词（带类型守卫，消费端不必再看 model 字段） */
+export function isEntityNative(page: Page): page is EntityPage {
+  return page.model === 'entities';
+}
+
+/** 元素原生页谓词（model 缺省视为 elements） */
+export function isElementNative(page: Page): page is ElementPage {
+  return page.model !== 'entities';
+}
 
 export type AssetKind = 'image' | 'font' | 'spine' | 'audio';
 

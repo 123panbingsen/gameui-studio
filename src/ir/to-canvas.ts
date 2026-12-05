@@ -8,7 +8,7 @@
  * - 不假设 task_type 一定是 'ui'：角色、动作的 layers 也照转，不抛错
  */
 import { createElement } from '../core/doc';
-import type { Element, ElementType, Page } from '../core/types';
+import type { Element, ElementPage, ElementType } from '../core/types';
 import type { IdGen } from '../core/id';
 import type { BBox, IrDoc, IrLayer, UiType } from './types';
 import { ROOT_ID } from './types';
@@ -162,7 +162,7 @@ function layerToElement(layer: IrLayer, canvasW: number, canvasH: number, ids: I
  * IR 文档 → 画布页面
  * root 层只承载页面尺寸，不生成元素。
  */
-export function irToPage(ir: IrDoc, ids: IdGen, name?: string): Page {
+export function irToPage(ir: IrDoc, ids: IdGen, name?: string): ElementPage {
   const { w, h } = canvasOf(ir);
   const elements: Element[] = [];
   for (const layer of ir.layers ?? []) {

@@ -3,6 +3,7 @@ import { IdGen } from '../src/core/id';
 import { createDemoDoc, createElement, updateElement, deleteElement, hitTest, serialize, deserialize, findPage } from '../src/core/doc';
 import type { ElementMeta, GameUIDoc } from '../src/core/types';
 import { ELEMENT_META, ELEMENT_TYPES } from '../src/core/types';
+import { resolveElements, isElementNative } from '../src/core/scene-graph';
 
 function demo(): GameUIDoc {
   return createDemoDoc(new IdGen(() => 0.42));
@@ -46,13 +47,13 @@ describe('doc', () => {
     const doc = demo();
     const before = JSON.stringify(doc);
     const page = doc.pages[0]!;
-    const el = page.elements[0]!;
+    const el = resolveElements(page)[0]!;
     const updated = updateElement(doc, page.id, el.id, { name: '改名' });
-    expect(updated.pages[0]?.elements[0]?.name).toBe('改名');
-    expect(doc.pages[0]?.elements[0]?.name).toBe('背景'); // 原文档不变
+    expect(resolveElements(updated.pages[0]!)[0]?.name).toBe('改名');
+    expect(resolveElements(doc.pages[0]!)[0]?.name).toBe('背景'); // 原文档不变
     expect(JSON.stringify(doc)).toBe(before);
     const removed = deleteElement(updated, page.id, el.id);
-    expect(removed.pages[0]?.elements).toHaveLength(page.elements.length - 1);
+    expect(resolveElements(removed.pages[0]!)).toHaveLength(resolveElements(page).length - 1);
   });
 
   it('hitTest 命中顶层元素且跳过隐藏/锁定', () => {
@@ -64,7 +65,7 @@ describe('doc', () => {
     // 背景 locked=true，纯背景区域不应命中
     expect(hitTest(page, 10, 990)).toBeNull();
     // 隐藏后不再命中
-    const titleId = page.elements.find((e) => e.name === '主标题')!.id;
+    const titleId = resolveElements(page).find((e) => e.name === '主标题')!.id;
     const hidden = updateElement(doc, page.id, titleId, { visible: false });
     expect(hitTest(hidden.pages[0]!, 300, 178)?.name).not.toBe('主标题');
   });
@@ -78,6 +79,22 @@ describe('doc', () => {
     expect(round2).toEqual(round);
     // 序列化字节级稳定（评审必改①：存量文档保存后 git diff 不受影响）
     expect(serialize(round)).toBe(serialize(doc));
+  });
+
+  it('1.4.0 Page 判别联合：旧 element-native 文档字节级不变', () => {
+    const doc = demo();
+    const legacy = serialize(doc);
+    expect(legacy).not.toContain('"model"'); // 旧格式缺省不写 model
+    expect(serialize(deserialize(legacy))).toBe(legacy);
+
+    // 显式写了 model:'elements' 的文档：归一化保留该字段，往返仍字节一致
+    const withModel: GameUIDoc = {
+      ...doc,
+      pages: doc.pages.map((p) => (isElementNative(p) ? { ...p, model: 'elements' as const } : p)),
+    };
+    const bytes = serialize(withModel);
+    expect(bytes).toContain('"model": "elements"');
+    expect(serialize(deserialize(bytes))).toBe(bytes);
   });
 
   it('deserialize 拒绝无效输入', () => {

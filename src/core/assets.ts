@@ -5,6 +5,7 @@
  * data URL 直接解析出原始字节入包；外部 URL 只进清单（external 标记）。
  */
 import type { GameUIDoc, NineSlice } from './types';
+import { resolveElements } from './scene-graph';
 
 /** 收集后的资产条目：slug 为包内文件名（不含扩展名） */
 export interface AssetEntry {
@@ -138,7 +139,7 @@ export function collectImageAssets(doc: GameUIDoc): AssetEntry[] {
     if (a.kind === 'image' && a.src) push(a.src, a.name || 'image', null, true);
   }
   for (const page of doc.pages) {
-    for (const el of page.elements) {
+    for (const el of resolveElements(page)) {
       if (el.type === 'image' && el.src) push(el.src, el.name || 'image', el.nineSlice ?? null, false);
     }
   }

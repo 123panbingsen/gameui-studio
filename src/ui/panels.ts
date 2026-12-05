@@ -4,6 +4,7 @@
  */
 import type { EditorStore } from './store';
 import { ELEMENT_META, ANCHOR_PRESETS } from '../core/types';
+import { resolveElements } from '../core/scene-graph';
 import type { Element, Page, ButtonElement, ImageElement, InteractionAction, AnchorPreset, StateStyle } from '../core/types';
 import { t } from '../i18n/index';
 import type { Asset } from '../core/types';
@@ -28,13 +29,13 @@ export function renderPagesPanel(store: EditorStore, root: HTMLElement): void {
     thumb.className = 'pg-thumb';
     thumb.width = 34;
     thumb.height = 44;
-    paintThumb(thumb, p.bg, p.w, p.h, p.elements);
+    paintThumb(thumb, p.bg, p.w, p.h, resolveElements(p));
     const label = document.createElement('div');
     label.className = 'pg-name';
     label.textContent = p.name;
     const count = document.createElement('span');
     count.className = 'pg-count';
-    count.textContent = String(p.elements.length);
+    count.textContent = String(resolveElements(p).length);
     li.append(thumb, label, count);
 
     li.addEventListener('click', () => store.switchPage(p.id));

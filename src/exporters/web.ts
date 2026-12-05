@@ -3,6 +3,7 @@
  * 锚点元素：按边（left/right/top/bottom 像素）/ 中心（calc(50% ± 偏移)）/ 双边拉伸定位
  */
 import type { Exporter, ExportResult, ExportContext } from './base';
+import { resolveElements } from '../core/scene-graph';
 import { resolveAssetPath, extraScales } from './base';
 import { elFill, elRadius, PRESET_AXES, anchorExtents } from '../core/geometry';
 import type { Page, Element } from '../core/types';
@@ -56,7 +57,7 @@ export const webExporter: Exporter = {
   description: '单文件 HTML/CSS 一屏（预览与前端交付）',
   icon: '🌐',
   run(page: Page, ctx?: ExportContext): ExportResult {
-    const body = page.elements
+    const body = resolveElements(page)
       .filter((el) => el.visible !== false)
       .map((el) => {
         const base =
