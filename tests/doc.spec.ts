@@ -59,7 +59,12 @@ describe('doc', () => {
   it('serialize/deserialize 往返无损', () => {
     const doc = demo();
     const round = deserialize(serialize(doc));
-    expect(round).toEqual(doc);
+    // 1.3.0 评审决策 2：element-native 页面不派生实体到文档对象（resolveEntities 按需 memo 派生）
+    expect(round.pages[0]!.entities).toBeUndefined();
+    const round2 = deserialize(serialize(round));
+    expect(round2).toEqual(round);
+    // 序列化字节级稳定（评审必改①：存量文档保存后 git diff 不受影响）
+    expect(serialize(round)).toBe(serialize(doc));
   });
 
   it('deserialize 拒绝无效输入', () => {

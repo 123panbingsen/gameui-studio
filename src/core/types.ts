@@ -5,7 +5,15 @@
  */
 
 /** 支持的控件类型（与 Unity/Cocos/Godot 通用控件一一对应） */
-export type ElementType = 'rect' | 'ellipse' | 'text' | 'image' | 'button' | 'list' | 'hotspot';
+export const ELEMENT_TYPES = ['rect', 'ellipse', 'text', 'image', 'button', 'list', 'hotspot'] as const;
+export type ElementType = (typeof ELEMENT_TYPES)[number];
+
+export function isElementType(v: unknown): v is ElementType {
+  return typeof v === 'string' && (ELEMENT_TYPES as readonly string[]).includes(v);
+}
+
+/** 实体溯源标签前缀：`element:button` 形式，投影据此还原原控件类型（tags 用户可写，前缀命名空间避免撞名） */
+export const ELEMENT_TAG = 'element:' as const;
 
 /** 文档 schema 版本号 — 每次破坏性变更递增并写迁移器 */
 export const DOC_SCHEMA_VERSION = 1;
@@ -197,7 +205,149 @@ export interface Page {
   h: number;
   bg: string;
   elements: Element[];
+  /** 页面事实源标记（缺省 'elements'，旧文档零迁移）：
+   *  - 'elements'：elements 是事实源，entities 只在内存中作为只读派生（memo 缓存），永不写盘
+   *  - 'entities'：entities 是事实源（1.4.0 起「转换为实体页」产出），此时 elements 为投影视图
+   *  每个页面任一时刻只有一个事实源，永不双写；消费端一律走 resolveEntities / resolveElements */
+  model?: 'elements' | 'entities';
+  /** 实体视图：仅 model:'entities' 页面承载事实数据（不得带 legacySource）；
+   *  element-native 页面由 resolveEntities 派生且不序列化 */
+  entities?: NativeEntity[];
 }
+
+/* ── 实体-组件场景图（ECS-lite，1.3.0） ── */
+
+/**
+ * 变换组件：必有。
+ * 坐标语义：x/y 为**父实体局部坐标**（parentId 为空时等同页面坐标），
+ * w/h 为未经 scale 的基准尺寸，scaleX/scaleY 对子树乘法继承。
+ * 世界坐标由 1.4.0 transformSystem 自顶向下累积，不缓存在组件里。
+ */
+export interface TransformComponent {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  rotation: number;
+  scaleX: number;
+  scaleY: number;
+  anchor?: AnchorConstraint;
+}
+
+/** 形状组件：可辨识联合的纯色矢量（与 sprite 的贴图路径互斥并存）；绘制顺序固定 shape → sprite → text */
+export type ShapeComponent =
+  | { shape: 'rect'; fill: string; radius?: number; stroke?: string; /** 线宽，缺省 1（导出器统一按此回落，不各猜各的） */ strokeWidth?: number }
+  | { shape: 'ellipse'; fill: string; stroke?: string; /** 线宽，缺省 1 */ strokeWidth?: number };
+
+/** 精灵组件：图片渲染（src 复用资产去重，九宫格复用 1.1.0 模型）；tint 为叠乘染色（受击闪白/阵营换色），不承担纯色填充 */
+export interface SpriteComponent {
+  src: string;
+  fit?: 'fill' | 'cover' | 'contain';
+  tint?: string;
+  nineSlice?: NineSlice;
+  flipX?: boolean;
+  flipY?: boolean;
+}
+
+/** 文本组件：content/fontSize 必有，其余可选回落默认 */
+export interface TextComponent {
+  content: string;
+  fontSize: number;
+  color?: string;
+  bold?: boolean;
+  align?: 'left' | 'center' | 'right';
+}
+
+/** 碰撞组件：可辨识联合；box.w/h、circle.radius 缺省时由 transform 推导（w/h 即边长、radius 即半径），offset 相对 transform 左上角 */
+export type ColliderComponent =
+  | { shape: 'box'; w?: number; h?: number; offsetX: number; offsetY: number; isTrigger: boolean }
+  | { shape: 'circle'; radius?: number; offsetX: number; offsetY: number; isTrigger: boolean };
+
+/** 脚本组件：指向可视化事件图（1.5.0 交付解释器） */
+export interface ScriptComponent {
+  graphId: string;
+}
+
+/** 动画剪辑定义：文档级共享（与 doc.components 同构），帧名优先消费 1.1.0 图集（atlas.json TexturePacker 兼容） */
+export interface AnimationClip {
+  id: string;
+  name: string;
+  /** 图集帧名（优先）或独立资产 src */
+  frames: string[];
+  /** 指向 1.1.0 产出的 atlas.json */
+  atlas?: string;
+  fps: number;
+  loop: boolean;
+}
+
+/** 动画组件：只引用剪辑定义，不含运行时状态（t/frame/playing 住 World，不进文档） */
+export interface AnimatorComponent {
+  clipIds: string[];
+  /** 缺省取 clipIds 首个 */
+  defaultClipId?: string;
+  /** 播放速率，缺省 1 */
+  speed?: number;
+  autoPlay?: boolean;
+}
+
+/** 音频组件：channel 导出时直接映射 Unity AudioMixerGroup / Godot audio bus（缺省 'sfx'）；播放状态住 World */
+export interface SoundComponent {
+  src: string;
+  /** 0..1，缺省 1 */
+  volume?: number;
+  loop?: boolean;
+  autoPlay?: boolean;
+  channel?: 'bgm' | 'sfx' | 'ui';
+}
+
+/** 组件袋：transform 必有，其余按需挂载（可辨识键，零 any）；绘制顺序固定 shape → sprite → text */
+export interface ComponentBag {
+  transform: TransformComponent;
+  shape?: ShapeComponent;
+  sprite?: SpriteComponent;
+  text?: TextComponent;
+  collider?: ColliderComponent;
+  script?: ScriptComponent;
+  animator?: AnimatorComponent;
+  sound?: SoundComponent;
+}
+
+/** 游戏实体：id + 组件组合；parentId 扁平引用复用现有图层语义 */
+export interface Entity {
+  id: string;
+  name: string;
+  parentId?: string;
+  /** 同父内排序（sibling index）；缺省按数组序。显式字段保证 reparent 不改变视觉层级，导出直接映射引擎 sibling index */
+  order?: number;
+  /** 实体级不透明度 0..1，对子树乘法继承（对应 Godot modulate.a / Unity CanvasGroup） */
+  opacity?: number;
+  components: ComponentBag;
+  tags?: readonly string[];
+  locked?: boolean;
+  visible?: boolean;
+  /**
+   * 派生来源的原始元素（element-native 页面的只读派生视图专用）。
+   * 不可变共享，零拷贝；投影时以它作底，几何/可见性以组件为准 → 往返无损。
+   * 契约：entities-native 页面不得持有此字段（1.4.0 转换工具必须先把 states /
+   * interactions / list 等语义物化为真正的组件，再剥离 legacySource）；
+   * serialize 遇到带 legacySource 的实体一律视为派生视图，不落盘。
+   */
+  legacySource?: Element;
+}
+
+/** 场景：实体容器（Page 惰性升级后结构满足；World 同构） */
+export interface Scene {
+  id: string;
+  name: string;
+  entities: Entity[];
+}
+
+/** 派生视图实体：必带溯源（element-native 页面 resolveEntities 的产物，只读派生、不落盘） */
+export type DerivedEntity = Entity & { legacySource: Element };
+
+/** 事实源实体：不得持有溯源。1.4.0 转换工具必须先把 states/interactions/list 等语义
+ *  物化为真正的组件、生成可编译的 Element 投影，再剥离 legacySource 入库 */
+export type NativeEntity = Entity & { legacySource?: never };
 
 export type AssetKind = 'image' | 'font' | 'spine' | 'audio';
 
@@ -215,9 +365,13 @@ export interface GameUIDoc {
   assets: Asset[];
   /** 组件（符号）库；旧文档缺省为空，零迁移 */
   components?: ComponentDef[];
+  /** 动画剪辑定义库（文档级共享）；旧文档缺省为空，零迁移 */
+  animations?: AnimationClip[];
 }
 
-/** 每个类型元信息：默认值工厂 + 图标 + 显示名 */
+/** 每个类型元信息。
+ *  注意 defaults 的语义：**创建新元素时的初始值**，不是投影缺字段时的回落值。
+ *  回落请用中性值（如 radius 0），不要从 defaults 取——否则会凭空给实体造出从未声明的样式。 */
 export interface ElementMeta {
   defaultName: string;
   icon: string;

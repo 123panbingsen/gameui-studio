@@ -12,7 +12,12 @@ export default [
     plugins: { '@typescript-eslint': eslint },
     rules: {
       '@typescript-eslint/no-explicit-any': 'error',
-      '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_' }],
+      '@typescript-eslint/no-unused-vars': ['error', {
+        argsIgnorePattern: '^_',
+        varsIgnorePattern: '^_',
+        // rest 解构丢弃字段的标准配法（投影层摘除实体权威键用）
+        ignoreRestSiblings: true,
+      }],
       '@typescript-eslint/consistent-type-imports': 'warn',
       'no-console': ['warn', { allow: ['warn', 'error'] }],
       'no-var': 'error',

@@ -2,6 +2,65 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/)。
 
+## [1.3.0] — 2026-12-05 · 实体-组件场景图 + 运行时 World 地基（全流程工作台 1/8）
+
+按《GameUI Studio → 游戏开发全流程工作台执行方案》落地模块一（1.3.0 场景图）与模块二的地基层（1.4.0 World）。本版只动模型与运行时，不接 UI——先把地基做对：旧 Element 视图原样保留，实体视图并存一个版本，事件图/数据表/导出全部后续建在它上面。
+
+### Added
+
+**实体-组件场景图（ECS-lite，`src/core/scene-graph.ts`）**
+- **模型（`src/core/types.ts`）**：`Entity`（id + name + parentId 扁平引用 + components 组件袋 + tags/locked/visible）与 7 种组件——`transform`（必有，锚点复用现有 `AnchorConstraint`）、`sprite`（src/fit/tint/nineSlice 复用 1.1.0 九宫格）、`text`、`collider`（box/circle，w/h 缺省回 transform 尺寸）、`script`（指向 1.5.0 事件图）、`animator`（帧动画剪辑）、`sound`；组件用可辨识键的组合而非继承，零 any
+- **纯函数操作**：`setComponent` / `removeComponent`（transform 不可移除）/ `query`（按组件键 AND 过滤，系统调度入口）/ `childrenOf` / `findEntity` / `elementToEntity` / `elementsToEntities`，全部不可变
+- **旧文档零迁移**：`Page.entities` 可选字段；`deserialize` 时无 entities 则按 `elementToEntity` 惰性派生（tags 记录原 ElementType 溯源），有则原样保留；再序列化后两视图稳定并存
+
+**运行时 World（`src/runtime/world.ts`，新目录）**
+- `World`（entities + time + input + events + save）/ `InputState` / `GameEvent` / `System`（World→World 纯函数）
+- `createWorld(scene)`：实体与组件袋逐层拷贝（transform 内层独立），编辑区修改不渗入运行时
+- `stepWorld(world, systems, dt)`：时间累加 → 事件队列帧首清空 → 系统按注册顺序折叠；`withInput` / `pushEvent` 不可变辅助
+
+### Changed
+- `deserialize` 派生实体视图；往返稳定性测试更新为「首次派生、再次往返不变」
+- 清理 1.2.0 遗留的两处未使用导入（store.ts / components.spec.ts）
+
+### 评审修订（2026-12-05，5.5 评审四项定夺 + 两处必改 + 三项补充，全部落地）
+
+**决策 1 · ShapeComponent**：新增 `shape` 组件（`shape: 'rect' | 'ellipse'` + fill/radius/stroke/strokeWidth），不走 sprite.tint（tint 保持叠乘染色语义）；绘制顺序固定 **shape → sprite → text**，三者可共存。button = shape(fill/radius) + text(label) 语义完整，椭圆在 uGUI/Godot 无原生节点，导出端产 TODO。
+**决策 2 · 单一事实源（最高优先）**：`Page.model?: 'elements' | 'entities'`（缺省 elements，零迁移）；`resolveEntities` / `resolveElements` 双解析器（`core/scene-graph.ts`）——element-native 页面的实体只在内存（WeakMap memo，按 elements 数组身份失效），**永不写盘**；消费端不读裸字段。
+**决策 3 · 事件双缓冲**：`World.inbox`（上帧事件，只读）/ `outbox`（本帧产生，帧尾翻转）；触发器语义与系统顺序解耦，统一 1 帧延迟（spawn 后碰撞下帧判定，标准做法）；`stepWorld` 参数序 `(world, dt, systems)`。
+**决策 4 · 定义与运行时状态分家**：`AnimationClip` 提升为文档级（`doc.animations`，帧名优先消费 1.1.0 图集）；`AnimatorComponent` 只留 clipIds/defaultClip/speed/autoPlay；`SoundComponent` 增 `channel: 'bgm'|'sfx'|'ui'`（导出映射 Unity AudioMixerGroup / Godot audio bus）；t/frame/playing 等运行态住 World。
+**必改①**：serialize 剥离 element-native 页的派生 entities——存量文档保存后字节不变（git diff 不爆炸）；新增字节级一致测试。
+**必改②**：button 投影补 shape(fill/radius)；hotspot → `collider { isTrigger: true }`（可被 1.4.0 点击检测直接消费）。
+**通过项跟进**：`ColliderComponent` 改可辨识联合（box.w/h、circle.radius）；`isKeyDown` 辅助；CONTRIBUTING 铁律 +4/+5（系统只整体替换 / 单一事实源）；深冻结防御测试（freeze 场景连跑 10 帧，原地写即抛错）。
+**补充发现**：`Entity.order`（同父 sibling index，reparent 稳定）与 `Entity.opacity`（实体级，子树乘法继承，对应 Godot modulate.a / Unity CanvasGroup）；`npm run perf` 性能基线（10k 实体 × 600 帧 × 3 系统：avg 0.985 ms/帧、p95 2.31 ms、峰值堆 44.3 MB，Node v26.12.1）。
+
+### Tests
+- 单测 318 → **354**（+36：组件映射含 shape/collider 联合/button 语义完整/hotspot 触发器 12、双解析器与不写盘铁律 8、实体投影往返 4、双缓冲帧语义与深冻结防御 9、序列化字节稳定 3）
+- e2e 93/93 保持（零 UI 改动）；typecheck / lint 零错误；`npm run perf` 基线入库
+
+### 类型面修订（2026-12-05 三轮，5.5 六项必改 + 建议项全部落地，待终签）
+
+**必改①② · 投影无损靠类型保证**：`Entity.legacySource?: Element`（派生视图零拷贝携带原始元素，契约：entities-native 页不得持有、serialize 一律剥离）；`entityToElement` 对派生实体以原始元素作底 `Object.assign({}, legacySource, base)`——states / interactions / componentId / button.disabled / list 全字段零抄写往返；纯组件实体投影改为**逐分支声明具体接口**（ButtonElement/RectElement/…），全文件零 `as unknown as`。
+**必改③ · 溯源判别位**：`ELEMENT_TYPES` 常量数组派生 `ElementType` + `isElementType` 守卫 + `ELEMENT_TAG('element:')` 命名空间前缀；`sourceElementType` 消除 shape+text 的「带标题面板误判为按钮」。
+**必改④ · 占位不走颜色关键字**：纯逻辑实体投影为 `#000000 + opacity 0`（六导出器颜色换算只认 hex）；新增「投影产物喂六导出器断言无 NaN/undefined/transparent」测试。
+**必改⑤ · memo 键修正**：`entitiesMemo` 改为 **elements 数组身份**（WeakMap<readonly Element[], Entity[]>），resolvePage 换壳不击穿；`resolveElements` 补对称 memo；`EMPTY_ELEMENTS/EMPTY_ENTITIES` 模块级常量替代散落的 `?? []`；`isEntityNative` 统一判据。**前置修复**：`store.page` getter 加 memo（此前每次访问重跑 resolvePage，含组件实例的页每次产出新数组，会击穿下游一切身份缓存）。
+**必改⑥ · 坐标语义成文**：`TransformComponent` 注释锁定 x/y 为父实体局部坐标、世界坐标由 1.4.0 transformSystem 累积不缓存；新增 `projectionLoss(e)` 投影保真度清单（供转换工具/MCP/导出产 TODO）。
+
+**建议项**：`ShapeComponent` 改可辨识联合（ellipse 无 radius）；`setComponent` value 收紧 `NonNullable<ComponentBag[K]>`（清组件只许 removeComponent）；`childrenOf` 无 order 保持原序不被重排；tags 按 ElementType 预建 frozen 共享数组；`defaultClip` → `defaultClipId`；channel 缺省 'sfx'、strokeWidth 缺省 1 写入注释；删除无判别位的 `GameComponent` 联合；hotspot 投影收紧为「仅带 element:hotspot 溯源」（裸 collider 纯逻辑实体走占位，语义进 projectionLoss）。
+
+**终签三组测试**：投影无损（七控件 × states/interactions/componentId deep-equal 回归锁）、memo 真命中（同数组两次调用 + 换壳保数组）、六导出器输出无 NaN/undefined/transparent。
+
+**记入 1.4.0 DoD**：Page 改判别联合（双写变编译错误，前提是全线迁到 resolveElements）；IR 校验器父子成环检测上移 core 共享。
+
+### 终签修订（四轮，2026-12-05 · 3 项必改 + 建议项，已合并 1.3.0）
+
+**必改① · 投影覆盖语义**：`entityToElement` 派生路径改为「rest 解构摘掉实体权威字段（x/y/w/h/rotation/opacity/locked/visible/anchor）→ 整体展开覆盖」。此前 `Object.assign` 对条件展开缺失的键不覆盖，导致 visible 改 true 后仍投影 false、解锁仍 locked、rotation 转回 0 仍旋转、anchor 清掉后复活——1.4.0 编辑器接线首日即会静默炸。全路径仍零 cast（联合上展开自动分发）。配套 eslint `ignoreRestSiblings` + `varsIgnorePattern`。
+**必改② · 解析器只读化**：`resolveEntities` / `resolveElements` 返回 `readonly`，memo 值 `Object.freeze`（「只读派生」从注释变运行时事实）；去掉 `EMPTY_ENTITIES as Entity[]` 伪装与漏改的 `[] as Element[]`，统一走 frozen 常量；WeakMap 值类型同步 readonly。消费端误做 `.sort()/.reverse()/.push()` 当场 TypeError 而非污染缓存。
+**必改③ · projectionLoss 完备**：补 6 类「元素模型无对应字段」的丢失项——`scale`（transformSystem 一写就会被投影静默吃掉）、`sprite.tint`、`sprite.flip`、`shape.strokeWidth`、`shape.stroke`（ellipse）、`collider.geometry`（hotspot 溯源下的尺寸/偏移）。并确立契约：**loss 为空 ⟺ 投影可无损表达**（双向测试锁定）。
+
+**建议项**：`TAGS_BY_TYPE` 改由 `ELEMENT_TYPES` 派生（新增控件不会静默漏标签）；button 投影 `radius` 回落改中性值 **0**（原 meta 默认 10 会凭空造圆角），`ElementMeta.defaults` 注释明确「创建初始值 ≠ 投影回落值」；新增 `DerivedEntity` / `NativeEntity` 类型，`Page.entities` 收紧为 `NativeEntity[]`——派生实体冒充事实源、半迁移带 legacySource 入库全部变**编译错误**；`sourceElementType` 改「前缀 + 类型合法」复合判断（用户写 `element:boss` 不再让溯源失效）；`elementToEntity` 增加 order 参数，`elementsToEntities` 省掉一次整对象展开。
+
+**终签新增测试**（+10）：实体权威性锁（rotation/opacity/locked/visible/anchor/几何逐项跟实体走、非权威字段保留）、projectionLoss 完备性契约（无损集合正向等价 + 有损项逐条命中 + 文本缺色属「物化」非「丢失」）、只读解析器（冻结后 push/sort/reverse 抛 TypeError，含空页面共享数组行为一致）。
+
 ## [1.2.0] — 2026-12-04 · 组件复用（符号系统）
 
 针对 [docs/module-gaps.md](docs/module-gaps.md) 第一梯队 #4 的落地：一个按钮样式改一处、全站实例即时生效——「符号 + 实例覆盖」的 Figma 式复用落到本项目的扁平文档模型。
