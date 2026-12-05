@@ -12,7 +12,7 @@
 import { anchoredBox } from '../core/geometry';
 import { entitiesInTreeOrder } from '../core/scene-graph';
 import type { Entity } from '../core/types';
-import type { World, WorldTransform } from './world';
+import type { AnimatorState, GameEvent, World, WorldTransform } from './world';
 
 /**
  * 世界变换系统：每帧重建 World.transforms（派生数据，不写组件、不进存档）。
@@ -67,4 +67,63 @@ export function transformSystem(world: World): World {
   }
 
   return { ...world, transforms };
+}
+
+/**
+ * 输入系统：把本帧 InputState 翻译成 outbox 事件（key / pointerdown），供 script（1.5.0）消费。
+ * - 按住键每帧都产 key 事件（everyFrame 语义；事件本身有 1 帧双缓冲延迟）
+ * - 指针只在 down 时产事件（抬起由调用方把 down 置 false）
+ * - 无输入时返回原对象，避免每帧无意义换壳
+ */
+export function inputSystem(world: World): World {
+  const events: GameEvent[] = [];
+  for (const key of world.input.keys) events.push({ type: 'key', payload: { key } });
+  if (world.input.pointer.down) {
+    events.push({
+      type: 'pointerdown',
+      payload: { x: world.input.pointer.x, y: world.input.pointer.y },
+    });
+  }
+  if (events.length === 0) return world;
+  return { ...world, outbox: [...world.outbox, ...events] };
+}
+
+/**
+ * 动画系统：只维护 World.animators（运行态），绝不写组件或实体（定义/运行态分家）。
+ * - 剪辑定义从 world.animations（doc.animations 拷入）按 id 查；定义缺失时不产状态、不猜
+ * - frame = floor(t * fps)，loop 取模、非 loop 钳末帧；帧名即图集帧名（clip.frames[frame]）
+ * - playing 缺省取 autoPlay ?? true；无状态时按 defaultClipId ?? clipIds[0] 起步
+ */
+export function animatorSystem(world: World, dt: number): World {
+  const actors = world.entities.filter((e) => e.components.animator !== undefined);
+  if (actors.length === 0 && world.animators.size === 0) return world;
+
+  const clips = new Map(world.animations.map((clip) => [clip.id, clip]));
+  const animators = new Map<string, AnimatorState>();
+
+  for (const entity of actors) {
+    const animator = entity.components.animator;
+    if (!animator) continue;
+    const prev = world.animators.get(entity.id);
+    const clipId = prev?.clipId ?? animator.defaultClipId ?? animator.clipIds[0];
+    const clip = clipId !== undefined ? clips.get(clipId) : undefined;
+    if (!clip) continue;
+
+    const playing = prev?.playing ?? animator.autoPlay ?? true;
+    if (!playing) {
+      animators.set(entity.id, prev ?? { clipId: clip.id, t: 0, frame: 0, playing: false });
+      continue;
+    }
+
+    const t = (prev?.t ?? 0) + dt * (animator.speed ?? 1);
+    const count = clip.frames.length;
+    let frame = count > 0 ? Math.floor(t * clip.fps) : 0;
+    if (count > 0) {
+      if (clip.loop) frame %= count;
+      else if (frame >= count) frame = count - 1;
+    }
+    animators.set(entity.id, { clipId: clip.id, t, frame, playing: true });
+  }
+
+  return { ...world, animators };
 }

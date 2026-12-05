@@ -8,10 +8,11 @@ import {
   createWorld,
   MAX_FRAME_DT,
   stepWorld,
+  withInput,
   type World,
 } from '../src/runtime/world';
-import { transformSystem } from '../src/runtime/systems';
-import type { Entity, Scene } from '../src/core/types';
+import { animatorSystem, inputSystem, transformSystem } from '../src/runtime/systems';
+import type { AnimationClip, Entity, Scene } from '../src/core/types';
 
 type TransformPatch = Partial<Entity['components']['transform']>;
 
@@ -129,7 +130,7 @@ describe('固定步长与 dt 钳制（帧循环入口，stepWorld 保持纯函�
     expect(r.world.time).toBeGreaterThan(MAX_FRAME_DT - 1 / 60);
   });
 
-  it('跨多帧累加不丢时间：每帧 0.02s，三帧后共 6 个固定步', () => {
+  it('跨多帧累加不丢时间：每帧 0.02s，三帧推进 3 个固定步', () => {
     let world = createWorld(scene([]));
     let clock = createFixedStepClock();
     for (let i = 0; i < 3; i += 1) {
@@ -140,5 +141,101 @@ describe('固定步长与 dt 钳制（帧循环入口，stepWorld 保持纯函�
     // 每帧 0.02s：三帧累计 0.06s，固定步 1/60 → 恰好推进 3 步（0.05s），余 0.01s 留在累加器
     expect(world.time).toBeCloseTo(0.05, 10);
     expect(clock.accumulator).toBeCloseTo(0.01, 10);
+  });
+});
+
+describe('inputSystem：输入翻译为 outbox 事件', () => {
+  it('按键与指针按下产 key / pointerdown，下一帧才进 inbox（双缓冲）', () => {
+    const w0 = withInput(createWorld(scene([])), {
+      pointer: { x: 3, y: 4, down: true },
+      keys: ['Space'],
+    });
+    const w1 = stepWorld(w0, 1 / 60, [inputSystem]);
+    expect(w1.outbox.map((e) => e.type)).toEqual(['key', 'pointerdown']);
+    expect(w1.outbox[1]?.payload).toEqual({ x: 3, y: 4 });
+    expect(w1.inbox).toEqual([]);
+
+    const w2 = stepWorld(w1, 1 / 60, []);
+    expect(w2.inbox.map((e) => e.type)).toEqual(['key', 'pointerdown']);
+    expect(w2.outbox).toEqual([]);
+  });
+
+  it('无输入返回原对象（不换壳）', () => {
+    const w = createWorld(scene([]));
+    expect(inputSystem(w)).toBe(w);
+  });
+});
+
+describe('animatorSystem：运行态住 World，定义不落组件', () => {
+  const clip: AnimationClip = { id: 'walk', name: 'walk', frames: ['f0', 'f1', 'f2', 'f3'], fps: 4, loop: true };
+
+  const actor = (animator: NonNullable<Entity['components']['animator']>): Entity => {
+    const base = entity('hero', { w: 10, h: 10 });
+    return { ...base, components: { ...base.components, animator } };
+  };
+
+  it('按 fps 推进 frame，loop 取模；实体与组件引用不变', () => {
+    const hero = actor({ clipIds: ['walk'], autoPlay: true });
+    let w = createWorld(scene([hero]), [clip]);
+    const entitiesBefore = w.entities;
+    const animatorBefore = w.entities[0]!.components.animator;
+
+    w = stepWorld(w, 0.25, [animatorSystem]);
+    expect(w.animators.get('hero')).toMatchObject({ clipId: 'walk', t: 0.25, frame: 1, playing: true });
+
+    w = stepWorld(w, 0.25, [animatorSystem]);
+    expect(w.animators.get('hero')!.frame).toBe(2);
+
+    w = stepWorld(w, 0.5, [animatorSystem]); // t = 1.0 → frame 4 % 4 = 0
+    expect(w.animators.get('hero')!.frame).toBe(0);
+
+    expect(w.entities).toBe(entitiesBefore);
+    expect(w.entities[0]!.components.animator).toBe(animatorBefore);
+  });
+
+  it('speed 缩放时间；非 loop 钳末帧；defaultClipId 优先', () => {
+    const fast = actor({ clipIds: ['idle', 'walk'], defaultClipId: 'walk', autoPlay: true, speed: 2 });
+    let w = createWorld(scene([fast]), [clip]);
+    w = stepWorld(w, 0.25, [animatorSystem]);
+    expect(w.animators.get('hero')).toMatchObject({ clipId: 'walk', t: 0.5, frame: 2 });
+
+    const once: AnimationClip = { ...clip, id: 'once', loop: false };
+    const playing = actor({ clipIds: ['once'], autoPlay: true });
+    let w2 = createWorld(scene([playing]), [once]);
+    w2 = stepWorld(w2, 2, [animatorSystem]);
+    expect(w2.animators.get('hero')!.frame).toBe(3);
+  });
+
+  it('autoPlay=false 保持静止；剪辑定义缺失不产状态', () => {
+    const paused = actor({ clipIds: ['walk'], autoPlay: false });
+    let w = stepWorld(createWorld(scene([paused]), [clip]), 0.5, [animatorSystem]);
+    expect(w.animators.get('hero')).toMatchObject({ t: 0, frame: 0, playing: false });
+
+    const missing = actor({ clipIds: ['nope'], autoPlay: true });
+    w = stepWorld(createWorld(scene([missing]), []), 0.5, [animatorSystem]);
+    expect(w.animators.size).toBe(0);
+  });
+});
+
+describe('流水线顺序：input → animator → transform', () => {
+  it('同一帧内输入先产事件、动画推时间、变换最后重建世界坐标', () => {
+    const base = entity('hero', { x: 1, y: 2, w: 10, h: 10 });
+    const hero: Entity = {
+      ...base,
+      components: {
+        ...base.components,
+        animator: { clipIds: ['walk'], autoPlay: true },
+      },
+    };
+    const clip: AnimationClip = { id: 'walk', name: 'walk', frames: ['f0', 'f1'], fps: 4, loop: true };
+    const w0 = withInput(createWorld(scene([hero], 100, 100), [clip]), {
+      pointer: { x: 0, y: 0, down: true },
+      keys: [],
+    });
+
+    const w1 = stepWorld(w0, 0.25, [inputSystem, animatorSystem, transformSystem]);
+    expect(w1.outbox.map((e) => e.type)).toEqual(['pointerdown']);
+    expect(w1.animators.get('hero')!.frame).toBe(1);
+    expect(w1.transforms.get('hero')).toMatchObject({ x: 1, y: 2, w: 10, h: 10 });
   });
 });
