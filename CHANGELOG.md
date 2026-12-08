@@ -12,9 +12,9 @@
 - 渲染器实体路径（shape → sprite → text 直读 transforms，scale/tint/flip 不再被投影丢弃）；实体页预览切 World 驱动
 - 树序投影：`resolveElements` 对实体页按 rootsOf → childrenOf DFS 输出
 
-### 性能基线（Node v26.12.1，10k 实体）
-- `transformSystem` 7.9 ms/帧（修复树序遍历 O(n²) 前为 405 ms/帧）
-- `collisionSystem` O(n²)：N=100/500/1000/2000 → 0.5 / 5.1 / 6.2 / 25.3 ms；**16ms 预算对应 N≈1000**
+### 性能基线（Node v26.12.1，10k 实体，安静机器）
+- `transformSystem` 3.6–3.8 ms/帧（修复树序遍历 O(n²) 前为 405 ms/帧）
+- `collisionSystem` O(n²)：N=100/500/1000/2000 → 0.2–0.4 / 0.8–1.4 / 2.7–2.9 / 10.4–11.3 ms；**16ms 预算对应 N≈2500–3000**
 - 1.5.0 空间索引 TODO：均匀网格分桶后必须按实体数组下标排序再配对，否则桶序依赖坐标、逐帧确定性丢失
 
 ## [1.3.0] — 2026-12-05 · 实体-组件场景图 + 运行时 World 地基（全流程工作台 1/8）
