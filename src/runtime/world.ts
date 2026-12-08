@@ -9,7 +9,7 @@
  *
  * 架构铁律（与 core 全线一致）：系统只整体替换，绝不原地改 World / Entity / 组件。
  */
-import type { Entity, Scene } from '../core/types';
+import type { AnimationClip, Entity, Scene } from '../core/types';
 
 export interface InputState {
   pointer: { x: number; y: number; down: boolean };
@@ -47,6 +47,19 @@ export interface WorldTransform {
   sy: 1 | -1;
 }
 
+/**
+ * 动画运行态（住 World，不进文档、不写组件）：
+ * 定义（clipIds/speed/autoPlay）在 AnimatorComponent；t/frame/playing 只在这里。
+ */
+export interface AnimatorState {
+  clipId: string;
+  /** 剪辑内累计秒数 */
+  t: number;
+  /** 当前帧下标（frames[]） */
+  frame: number;
+  playing: boolean;
+}
+
 export interface World {
   entities: Entity[];
   /** 累计运行秒数 */
@@ -64,6 +77,10 @@ export interface World {
   viewport: { designW: number; designH: number; w: number; h: number };
   /** 本帧派生世界变换（transformSystem 重建；1.6.0 存档跳过此表） */
   transforms: ReadonlyMap<string, WorldTransform>;
+  /** 动画剪辑定义库（从 doc.animations 拷入，运行时只读） */
+  animations: readonly AnimationClip[];
+  /** 动画运行态（animatorSystem 维护；1.6.0 存档跳过） */
+  animators: ReadonlyMap<string, AnimatorState>;
 }
 
 /** 系统：World → World 纯函数，按注册顺序执行（顺序只影响同帧状态可见性，不影响触发器语义） */
@@ -71,7 +88,7 @@ export type System = (world: World, dt: number) => World;
 
 /** 从编辑态场景构建初始世界：实体/组件袋/transform 逐层拷贝，编辑区后续修改不渗入运行时。
  *  更深对象（anchor.margin、nineSlice 等）按「系统只整体替换」约定共享。 */
-export function createWorld(scene: Scene): World {
+export function createWorld(scene: Scene, animations: readonly AnimationClip[] = []): World {
   const designW = scene.w ?? 0;
   const designH = scene.h ?? 0;
   return {
@@ -86,6 +103,8 @@ export function createWorld(scene: Scene): World {
     save: {},
     viewport: { designW, designH, w: designW, h: designH },
     transforms: new Map(),
+    animations,
+    animators: new Map(),
   };
 }
 
