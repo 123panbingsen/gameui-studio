@@ -28,16 +28,23 @@ export interface GameEvent {
  * 世界变换（每帧派生，transformSystem 重建，不写回组件、不进存档）：
  * - transformSystem 之前的系统读到的是**上一帧**的值；脚本要读当前位置请读 transform 局部值
  * - collision / 命中测试 / 渲染（实体路径）只读本表
- * - w/h 是含累积缩放的最终世界尺寸；scaleX/Y 保留累积缩放供文字/九宫格使用
+ *
+ * 尺寸契约（类型本身可验证，不要靠注释猜）：
+ * - w/h 已乘入父链全部累积 scale，**恒为正**；消费端不得再乘任何缩放
+ * - sx/sy 只有 1 | -1，仅表示镜像符号，**不得**用于缩放 w/h；
+ *   真正的累积缩放值只存在于 transformSystem 内部递归，不进这张表
+ * - x/y 是镜像对翻后的世界左上角
  */
 export interface WorldTransform {
   x: number;
   y: number;
   w: number;
   h: number;
+  /** 累积旋转角（度，与 TransformComponent.rotation 同单位） */
   rotation: number;
-  scaleX: number;
-  scaleY: number;
+  /** X 镜像符号：-1 表示沿父链净翻转 */
+  sx: 1 | -1;
+  sy: 1 | -1;
 }
 
 export interface World {
@@ -51,7 +58,9 @@ export interface World {
   outbox: GameEvent[];
   /** 存档可见状态（跨帧持久，1.6.0 接存档序列化） */
   save: Record<string, unknown>;
-  /** 世界视口：设计稿尺寸（根锚点 design 基准）与运行时尺寸（预览分辨率 / stretch 基准） */
+  /** 世界视口：设计稿尺寸（根锚点 design 基准）与运行时尺寸（预览分辨率 / stretch 基准）。
+   *  优先级：createWorld 用 Scene.w/h 初始化 design；调用方（如预览）显式覆写 viewport 时以覆写为准，
+   *  Scene.w/h 缺失时回落 0（无锚点实体不受影响）。 */
   viewport: { designW: number; designH: number; w: number; h: number };
   /** 本帧派生世界变换（transformSystem 重建；1.6.0 存档跳过此表） */
   transforms: ReadonlyMap<string, WorldTransform>;
@@ -120,8 +129,10 @@ export function createFixedStepClock(): FixedStepClock {
 /**
  * 可变显示帧 → 固定步长推进（**调用方**使用；stepWorld 保持纯函数，内建钳制会破坏可回放性）：
  * - rawDt 先钳到 MAX_FRAME_DT
- * - 以 fixedDt（缺省 1/60）为步长反复 stepWorld；返回剩余 alpha 供渲染插值
- * - alpha ∈ [0, 1)，表示当前显示时刻落在两个固定步之间的比例
+ * - 以 fixedDt（缺省 1/60）为步长反复 stepWorld
+ * - 返回新的 clock（**绝不原地改入参**）：回放只重放 steps 整数序列即可逐帧一致，
+ *   不要存 rawDt——浮点累加误差会进回放
+ * - alpha 预留给渲染插值；1.4.0 渲染器直读 transforms，暂不消费
  */
 export function advanceFixedStep(
   world: World,
@@ -129,13 +140,15 @@ export function advanceFixedStep(
   rawDt: number,
   systems: readonly System[],
   fixedDt = 1 / 60,
-): { world: World; clock: FixedStepClock; alpha: number } {
+): { world: World; clock: FixedStepClock; steps: number; alpha: number } {
   const clamped = Math.max(0, Math.min(rawDt, MAX_FRAME_DT));
   let accumulator = clock.accumulator + clamped;
   let next = world;
+  let steps = 0;
   while (accumulator >= fixedDt) {
     next = stepWorld(next, fixedDt, systems);
     accumulator -= fixedDt;
+    steps += 1;
   }
-  return { world: next, clock: { accumulator }, alpha: accumulator / fixedDt };
+  return { world: next, clock: { accumulator }, steps, alpha: accumulator / fixedDt };
 }

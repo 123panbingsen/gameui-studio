@@ -7,6 +7,7 @@
  */
 import { createWorld, stepWorld, pushEvent, isKeyDown, type System, type World } from '../src/runtime/world';
 import { elementsToEntities } from '../src/core/scene-graph';
+import { transformSystem } from '../src/runtime/systems';
 import type { Entity, Scene } from '../src/core/types';
 
 const ENTITY_COUNT = 10_000;
@@ -107,6 +108,21 @@ const round1 = (n: number): number => Math.round(n * 1000) / 1000;
 const avgValues = rounds.map((r) => r.avg);
 const p95Values = rounds.map((r) => r.p95);
 
+/** transformSystem 单项耗时（10k 实体逐帧重建 transforms；1.5.0 加空间索引时的对照） */
+function measureTransform(): number {
+  let w = createWorld(scene);
+  for (let i = 0; i < 10; i++) w = transformSystem(w);
+  const durations: number[] = [];
+  for (let i = 0; i < FRAMES; i++) {
+    const t0 = performance.now();
+    w = transformSystem(w);
+    durations.push(performance.now() - t0);
+  }
+  durations.sort((a, b) => a - b);
+  return durations[Math.floor(durations.length * 0.5)]!;
+}
+const transformMs = median([measureTransform(), measureTransform(), measureTransform()]);
+
 const report = {
   suite: 'world-step-baseline',
   entities: ENTITY_COUNT,
@@ -118,6 +134,7 @@ const report = {
   p50MsPerFrame: round1(median(rounds.map((r) => r.p50))),
   p95MsPerFrame: round1(median(p95Values)),
   p95StdDev: round1(stddev(p95Values)),
+  transformMsPerFrame: round1(transformMs),
   peakHeapMB: Math.max(...rounds.map((r) => r.peakHeapMB)),
   perRoundAvg: avgValues.map(round1),
   node: process.version,

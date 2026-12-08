@@ -37,20 +37,35 @@ describe('transformSystem：嵌套世界坐标', () => {
 
     const world = run([grand, child, root]);
     expect(world.transforms.get('root')).toEqual({
-      x: 10, y: 20, w: 100, h: 50, rotation: 0, scaleX: 1, scaleY: 1,
+      x: 10, y: 20, w: 100, h: 50, rotation: 0, sx: 1, sy: 1,
     });
     expect(world.transforms.get('child')).toMatchObject({ x: 15, y: 26, w: 20, h: 10 });
     expect(world.transforms.get('grand')).toMatchObject({ x: 16, y: 27, w: 5, h: 5 });
   });
 
-  it('scale 沿树累积：位置按父 scale 缩放，尺寸乘累积 scale', () => {
+  it('scale 沿树累积：w/h 已含累积 scale，sx/sy 只表达镜像', () => {
     const root = entity('root', { w: 100, h: 100, scaleX: 2, scaleY: 2 });
     const child = entity('child', { x: 10, y: 10, w: 5, h: 5 }, { parentId: 'root' });
     const grand = entity('grand', { x: 1, y: 1, w: 4, h: 4, scaleX: 0.5, scaleY: 0.5 }, { parentId: 'child' });
 
     const world = run([root, child, grand]);
-    expect(world.transforms.get('child')).toMatchObject({ x: 20, y: 20, w: 10, h: 10, scaleX: 2, scaleY: 2 });
-    expect(world.transforms.get('grand')).toMatchObject({ x: 22, y: 22, w: 4, h: 4, scaleX: 1, scaleY: 1 });
+    expect(world.transforms.get('child')).toMatchObject({ x: 20, y: 20, w: 10, h: 10, sx: 1, sy: 1 });
+    expect(world.transforms.get('grand')).toMatchObject({ x: 22, y: 22, w: 4, h: 4, sx: 1, sy: 1 });
+  });
+
+  it('镜像：世界 w/h 恒正、左上角对翻，sx/sy 只给 -1 符号', () => {
+    const mirror = entity('mirror', { x: 0, y: 0, w: 100, h: 50, scaleX: -1, scaleY: -1 });
+    const world = run([mirror]);
+    expect(world.transforms.get('mirror')).toEqual({
+      x: 0, y: 0, w: 100, h: 50, rotation: 0, sx: -1, sy: -1,
+    });
+
+    // 父链镜像：子矩形向左展开，AABB 的左上角 = 映射原点 - 世界宽
+    const child = entity('child', { x: 10, y: 5, w: 20, h: 10 }, { parentId: 'mirror' });
+    const nested = run([mirror, child]);
+    expect(nested.transforms.get('child')).toEqual({
+      x: -30, y: -15, w: 20, h: 10, rotation: 0, sx: -1, sy: -1,
+    });
   });
 
   it('rotation 沿树累加', () => {
@@ -75,6 +90,21 @@ describe('transformSystem：anchor 相对父（与导出器父子语义一致）
 
     const world = run([parent, child]);
     expect(world.transforms.get('content')).toMatchObject({ x: 60, y: 70, w: 80, h: 60 });
+  });
+
+  it('父 scaleX=2：margin 在父局部空间解析后随 scale 放大（10 → 20 世界像素）', () => {
+    const parent = entity('panel', { x: 0, y: 0, w: 100, h: 100, scaleX: 2, scaleY: 1 });
+    const child = entity(
+      'content',
+      {
+        x: 0, y: 0, w: 20, h: 20,
+        anchor: { preset: 'stretch-all', margin: { left: 10, top: 10, right: 10, bottom: 10 } },
+      },
+      { parentId: 'panel' },
+    );
+    const world = run([parent, child]);
+    // 局部 (10,10,80,80) → 世界 w = (100-20)*2 = 160，x = 10*2 = 20
+    expect(world.transforms.get('content')).toMatchObject({ x: 20, y: 10, w: 160, h: 80 });
   });
 
   it('根实体锚点仍按「设计稿 → 运行时尺寸」映射（旧预览语义）', () => {
@@ -113,13 +143,15 @@ describe('transformSystem：派生数据边界', () => {
 });
 
 describe('固定步长与 dt 钳制（帧循环入口，stepWorld 保持纯函数）', () => {
-  it('可变显示帧按 1/60 累加推进，返回插值 alpha', () => {
+  it('可变显示帧按 1/60 累加推进，返回 steps / alpha，且不原地改 clock', () => {
     const w0 = createWorld(scene([]));
-    const r = advanceFixedStep(w0, createFixedStepClock(), 0.05, []);
+    const clock = createFixedStepClock();
+    const r = advanceFixedStep(w0, clock, 0.05, []);
+    expect(r.steps).toBe(3);
     expect(r.world.time).toBeCloseTo(0.05, 10);
     expect(r.alpha).toBeGreaterThanOrEqual(0);
     expect(r.alpha).toBeLessThan(1);
-    expect(r.clock.accumulator).toBeCloseTo(0.05 - 3 * (1 / 60), 10);
+    expect(clock.accumulator).toBe(0); // 入参 clock 未被 mutate，回放才是纯函数
   });
 
   it('dt 钳到 MAX_FRAME_DT：切标签页回来不补帧', () => {
