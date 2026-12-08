@@ -1,9 +1,16 @@
 /**
  * Canvas 2D 渲染器 — 批量绘制整页
  * 脏标记约定：每次 render 消费 dirty；调用方负责在内容/视口变化时 markDirty。
+ *
+ * 两条绘制路径（1.4.0）：
+ * - 元素页（缺省）：resolveElements(page) → 旧元素绘制，行为与本版之前完全一致
+ * - 实体页（传入 runtime）：shape → sprite → text 固定顺序直读 World.transforms，
+ *   不经过元素投影（scale / tint / flip 不再被投影静默丢掉）
  */
 import type { Page, Element, ImageElement } from '../core/types';
+import { drawWorldEntities } from './entity-draw';
 import { resolveElements } from '../core/scene-graph';
+import type { World } from '../runtime/world';
 import type { Guide } from '../core/snap';
 
 export interface Viewport {
@@ -36,6 +43,11 @@ export interface RenderOptions {
   drawPreview: DrawPreview | null;
   marquee: Marquee | null;
   guides: readonly Guide[];
+}
+
+/** 实体页运行态：渲染器直读 transforms，不经过元素投影 */
+export interface RuntimeScene {
+  world: World;
 }
 
 const GRID = 8;
@@ -71,7 +83,7 @@ export class CanvasRenderer {
     this.dirty = true;
   }
 
-  render(page: Page, vp: Viewport, opts: RenderOptions): void {
+  render(page: Page, vp: Viewport, opts: RenderOptions, runtime?: RuntimeScene): void {
     if (!this.dirty) return;
     this.dirty = false;
 
@@ -112,52 +124,59 @@ export class CanvasRenderer {
     ctx.rect(0, 0, page.h === 0 ? 0 : page.w, page.h);
     ctx.clip();
 
-    const els = resolveElements(page);
-    for (const el of els) {
-      if (el.visible === false) continue;
-      ctx.save();
-      if (el.rotation) {
-        ctx.translate(el.x + el.w / 2, el.y + el.h / 2);
-        ctx.rotate((el.rotation * Math.PI) / 180);
-        ctx.translate(-(el.x + el.w / 2), -(el.y + el.h / 2));
+    if (runtime) {
+      drawWorldEntities(ctx, runtime.world, (src) => this.imageCache(src));
+    } else {
+      const els = resolveElements(page);
+      for (const el of els) {
+        if (el.visible === false) continue;
+        ctx.save();
+        if (el.rotation) {
+          ctx.translate(el.x + el.w / 2, el.y + el.h / 2);
+          ctx.rotate((el.rotation * Math.PI) / 180);
+          ctx.translate(-(el.x + el.w / 2), -(el.y + el.h / 2));
+        }
+        if (el.opacity !== undefined) ctx.globalAlpha = el.opacity;
+        this.drawElement(el);
+        if (opts.showOutlines) {
+          ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+          ctx.lineWidth = 1 / vp.zoom;
+          ctx.strokeRect(el.x, el.y, el.w, el.h);
+        }
+        ctx.restore();
       }
-      if (el.opacity !== undefined) ctx.globalAlpha = el.opacity;
-      this.drawElement(el);
-      if (opts.showOutlines) {
-        ctx.strokeStyle = 'rgba(255,255,255,0.08)';
-        ctx.lineWidth = 1 / vp.zoom;
-        ctx.strokeRect(el.x, el.y, el.w, el.h);
-      }
-      ctx.restore();
     }
 
     ctx.restore(); // 结束页卡裁剪
 
-    // 选区
-    const selSet = new Set(opts.selectedIds);
-    const sels = els.filter((e) => selSet.has(e.id));
-    if (sels.length === 1 && sels[0]) {
-      this.drawSelection(sels[0], vp);
-    } else if (sels.length > 1) {
-      ctx.strokeStyle = accent();
-      ctx.lineWidth = 1 / vp.zoom;
-      for (const s of sels) {
-        ctx.strokeRect(s.x, s.y, s.w, s.h);
+    // 选区 / 悬停是编辑态语义：实体页由运行态渲染，不画编辑器手柄
+    if (!runtime) {
+      const els = resolveElements(page);
+      const selSet = new Set(opts.selectedIds);
+      const sels = els.filter((e) => selSet.has(e.id));
+      if (sels.length === 1 && sels[0]) {
+        this.drawSelection(sels[0], vp);
+      } else if (sels.length > 1) {
+        ctx.strokeStyle = accent();
+        ctx.lineWidth = 1 / vp.zoom;
+        for (const s of sels) {
+          ctx.strokeRect(s.x, s.y, s.w, s.h);
+        }
+        const b = bounds(sels);
+        ctx.setLineDash([6 / vp.zoom, 4 / vp.zoom]);
+        ctx.strokeRect(b.x, b.y, b.w, b.h);
+        ctx.setLineDash([]);
       }
-      const b = bounds(sels);
-      ctx.setLineDash([6 / vp.zoom, 4 / vp.zoom]);
-      ctx.strokeRect(b.x, b.y, b.w, b.h);
-      ctx.setLineDash([]);
-    }
 
-    const hover = els.find((e) => e.id === opts.hoverId);
-    if (hover && !selSet.has(hover.id)) {
-      ctx.save();
-      ctx.strokeStyle = accent();
-      ctx.globalAlpha = 0.45;
-      ctx.lineWidth = 1 / vp.zoom;
-      ctx.strokeRect(hover.x, hover.y, hover.w, hover.h);
-      ctx.restore();
+      const hover = els.find((e) => e.id === opts.hoverId);
+      if (hover && !selSet.has(hover.id)) {
+        ctx.save();
+        ctx.strokeStyle = accent();
+        ctx.globalAlpha = 0.45;
+        ctx.lineWidth = 1 / vp.zoom;
+        ctx.strokeRect(hover.x, hover.y, hover.w, hover.h);
+        ctx.restore();
+      }
     }
 
     // 参考线
