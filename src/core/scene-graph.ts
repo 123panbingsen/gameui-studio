@@ -353,17 +353,46 @@ export function resolveEntities(page: Page): readonly Entity[] {
  * 实体树的绘制序：rootsOf → childrenOf 深度优先（父在子前）。
  * 合法文档是无环森林；seen 是防御——外部直接构造的坏图不能把投影拖进死循环，
  * 坏图应在 deserialize / 系统启动前被 validateEntityGraph 拦住。
+ * 实现先建一次 children 索引再 DFS（O(n)）：逐节点调 childrenOf 会退化成 O(n²)，
+ * 10k 级实体下 transformSystem 每帧都会踩到。
  */
-function entitiesInTreeOrder(entities: readonly Entity[]): Entity[] {
+export function entitiesInTreeOrder(entities: readonly Entity[]): Entity[] {
+  const byId = new Set(entities.map((e) => e.id));
+  const roots: Entity[] = [];
+  const childMap = new Map<string, Entity[]>();
+
+  for (const entity of entities) {
+    if (!entity.parentId || !byId.has(entity.parentId)) {
+      roots.push(entity);
+      continue;
+    }
+    const bucket = childMap.get(entity.parentId);
+    if (bucket) bucket.push(entity);
+    else childMap.set(entity.parentId, [entity]);
+  }
+
+  // 与 childrenOf 同序：同父内任一实体带 order 时按 order ?? 原下标排序
+  for (const [parentId, kids] of childMap) {
+    if (kids.every((e) => e.order === undefined)) continue;
+    childMap.set(
+      parentId,
+      kids
+        .map((e, i) => ({ e, k: e.order ?? i }))
+        .sort((a, b) => a.k - b.k)
+        .map((p) => p.e),
+    );
+  }
+
   const ordered: Entity[] = [];
   const seen = new Set<string>();
   const visit = (entity: Entity): void => {
     if (seen.has(entity.id)) return;
     seen.add(entity.id);
     ordered.push(entity);
-    for (const child of childrenOf(entities, entity.id)) visit(child);
+    for (const child of childMap.get(entity.id) ?? []) visit(child);
   };
-  for (const root of rootsOf(entities)) visit(root);
+
+  for (const root of roots) visit(root);
   // 坏图兜底：环上节点不可达任何根，按数组序补在末尾（不让实体静默消失）；
   // seen 保证每个 id 只投影一次，递归必然终止
   for (const entity of entities) {

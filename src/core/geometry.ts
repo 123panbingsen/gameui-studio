@@ -57,6 +57,10 @@ export function anchorExtents(el: Box, design: { w: number; h: number }): Anchor
  * - start/end/center 轴：保持到对应边/中心的像素偏移，尺寸不变
  * - stretch 轴：按边距（缺省用设计稿中的四边距离）拉伸填充
  * 设计稿尺寸与运行时尺寸一致时，结果与元素原位置重合。
+ *
+ * 空间语义：el/design/runtime 必须同属**锚点容器**的局部坐标空间——
+ * 根元素传页面矩形；嵌套元素传父实体锚点解析后的局部矩形（此时 margin 是父局部单位，
+ * 会被父链 scale 一并放大，与 uGUI offsetMin/offsetMax 在父局部空间的行为一致）。
  */
 export function anchoredBox(
   el: Box & { anchor?: AnchorConstraint },

@@ -350,6 +350,9 @@ export interface Scene {
   id: string;
   name: string;
   entities: Entity[];
+  /** 设计稿尺寸（实体页 = Page 尺寸）：根实体锚点解析的 design 基准；缺省 0（无锚点时无影响） */
+  w?: number;
+  h?: number;
 }
 
 /** 派生视图实体：必带溯源（element-native 页面 resolveEntities 的产物，只读派生、不落盘） */
