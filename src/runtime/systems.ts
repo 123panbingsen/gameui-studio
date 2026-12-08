@@ -230,8 +230,8 @@ export function collisionNotes(entity: Entity): string[] {
  * 每个相交对**对称发两条**（a→b、b→a）：1.5.0 script-vm 按 entityId 派发时两侧都能收到。
  * trigger = a.isTrigger || b.isTrigger（任一为触发器则整对不产生物理响应）。
  * O(n²) 配对：1.5.0 上均匀网格时必须按数组下标排序后再配对，否则桶序依赖坐标，确定性会丢。
- * 实测（Node v26.12.1，网格摆放无重叠）：N=100/500/1000/2000 → 0.5 / 5.1 / 6.2 / 25.3 ms；
- * 16ms 帧预算对应 N≈1000，2000 已超。
+ * 实测（Node v26.12.1，网格摆放无重叠，安静机器）：N=100/500/1000/2000 → 0.2–0.4 / 0.8–1.4 / 2.7–2.9 / 10.4–11.3 ms；
+ * 16ms 帧预算对应 N≈2500–3000（带负载的机器会明显更差，测量请先排空后台任务）。
  */
 export function collisionSystem(world: World): World {
   const colliders: Array<{ entity: Entity; shape: ColliderShape }> = [];
