@@ -6,8 +6,8 @@
  * 运行：npm run perf（经 esbuild 打包到 .runtime/ 后执行，产物不入库）
  */
 import { createWorld, stepWorld, pushEvent, isKeyDown, type System, type World } from '../src/runtime/world';
-import { elementsToEntities } from '../src/core/scene-graph';
-import { transformSystem } from '../src/runtime/systems';
+import { elementsToEntities, query } from '../src/core/scene-graph';
+import { transformSystem, collisionSystem } from '../src/runtime/systems';
 import type { Entity, Scene } from '../src/core/types';
 
 const ENTITY_COUNT = 10_000;
@@ -45,14 +45,11 @@ const integrate: System = (world, dt) => ({
   })),
 });
 
-/** 帧系统 2：按组件查询（模拟碰撞宽相遍历） */
-const broadphase: System = (world) => {
-  let candidates = 0;
-  for (const e of world.entities) {
-    if (e.components.collider !== undefined || e.components.sprite !== undefined) candidates++;
-  }
-  return { ...world, save: { candidates } };
-};
+/** 帧系统 2：按组件查询（query 每帧全量 filter 的分配路径纳入基线） */
+const broadphase: System = (world) => ({
+  ...world,
+  save: { candidates: query(world.entities, 'collider', 'sprite').length },
+});
 
 /** 帧系统 3：读 inbox + 产 outbox 事件（双缓冲路径） */
 const events: System = (world) => {
@@ -123,6 +120,30 @@ function measureTransform(): number {
 }
 const transformMs = median([measureTransform(), measureTransform(), measureTransform()]);
 
+/** collisionSystem 规模曲线（O(n²)，1.5.0 均匀网格前的对照；实体网格摆放，无重叠事件噪声） */
+function measureCollision(n: number): number {
+  const entities: Entity[] = [];
+  for (let i = 0; i < n; i += 1) {
+    const col = i % 64;
+    const row = Math.floor(i / 64);
+    entities.push({
+      id: `c${i}`,
+      name: `c${i}`,
+      components: {
+        transform: { x: col * 64, y: row * 64, w: 32, h: 32, rotation: 0, scaleX: 1, scaleY: 1 },
+        collider: { shape: 'box', offsetX: 0, offsetY: 0, isTrigger: false },
+      },
+    });
+  }
+  let w = createWorld({ id: 'col', name: 'Collision', entities, w: 4096, h: 4096 });
+  w = transformSystem(w);
+  collisionSystem(w); // 预热
+  const t0 = performance.now();
+  collisionSystem(w);
+  return performance.now() - t0;
+}
+const collisionScale = [100, 500, 1000, 2000].map((n) => ({ n, ms: round1(measureCollision(n)) }));
+
 const report = {
   suite: 'world-step-baseline',
   entities: ENTITY_COUNT,
@@ -135,6 +156,7 @@ const report = {
   p95MsPerFrame: round1(median(p95Values)),
   p95StdDev: round1(stddev(p95Values)),
   transformMsPerFrame: round1(transformMs),
+  collisionScale,
   peakHeapMB: Math.max(...rounds.map((r) => r.peakHeapMB)),
   perRoundAvg: avgValues.map(round1),
   node: process.version,

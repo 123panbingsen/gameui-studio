@@ -14,7 +14,7 @@
 import { anchoredBox } from '../core/geometry';
 import { entitiesInTreeOrder } from '../core/scene-graph';
 import type { Entity } from '../core/types';
-import type { AnimatorState, GameEvent, World, WorldTransform } from './world';
+import type { AnimatorState, GameEvent, System, World, WorldTransform } from './world';
 
 /**
  * 世界变换系统：每帧重建 World.transforms（派生数据，不写组件、不进存档）。
@@ -140,4 +140,130 @@ export function animatorSystem(world: World, dt: number): World {
   }
 
   return { ...world, animators };
+}
+
+/* ── 碰撞（固定步长内运行；只写 outbox，不写 transform）── */
+
+interface ColliderShape {
+  kind: 'box' | 'circle';
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  cx: number;
+  cy: number;
+  r: number;
+}
+
+/**
+ * 世界坐标下的碰撞形状（box 用 x/y/w/h，circle 用 cx/cy/r）。
+ * 契约：
+ * - 缩放幅度 = |世界尺寸 / 局部尺寸|（WorldTransform 只暴露镜像符号，不暴露放大器）
+ * - 镜像（sx/sy === -1）时 offset 随矩形翻到另一侧：世界 x = wt.x + wt.w - (offset + 宽) * 幅度
+ * - circle 的非均匀缩放按**内切圆**（min(幅度)）处理：判定偏小、可能漏判，方向明确；
+ *   rotation 不参与判定（AABB 取舍），需要 OBB 时 1.5.0 另开
+ */
+function colliderShape(entity: Entity, wt: WorldTransform): ColliderShape | null {
+  const col = entity.components.collider;
+  if (!col) return null;
+  const t = entity.components.transform;
+  const magX = t.w !== 0 ? Math.abs(wt.w / t.w) : 1;
+  const magY = t.h !== 0 ? Math.abs(wt.h / t.h) : 1;
+
+  if (col.shape === 'circle') {
+    const rLocal = col.radius ?? Math.min(t.w, t.h) / 2;
+    const r = rLocal * Math.min(magX, magY);
+    const offsetX = wt.sx === -1 ? -col.offsetX : col.offsetX;
+    const cx = wt.x + wt.w / 2 + offsetX * magX;
+    const cy = wt.y + wt.h / 2 + col.offsetY * magY;
+    return { kind: 'circle', x: cx - r, y: cy - r, w: r * 2, h: r * 2, cx, cy, r };
+  }
+
+  const lw = col.w ?? t.w;
+  const lh = col.h ?? t.h;
+  const w = lw * magX;
+  const h = lh * magY;
+  const x = wt.sx === -1 ? wt.x + wt.w - (col.offsetX + lw) * magX : wt.x + col.offsetX * magX;
+  const y = wt.sy === -1 ? wt.y + wt.h - (col.offsetY + lh) * magY : wt.y + col.offsetY * magY;
+  return { kind: 'box', x, y, w, h, cx: x + w / 2, cy: y + h / 2, r: Math.min(w, h) / 2 };
+}
+
+/** 相交判定全程用平方距离：绝不 sqrt/hypot——跨引擎/跨版本浮点不保证逐位一致，回放会漂移 */
+function intersects(a: ColliderShape, b: ColliderShape): boolean {
+  if (a.kind === 'circle' && b.kind === 'circle') {
+    const dx = a.cx - b.cx;
+    const dy = a.cy - b.cy;
+    const rr = a.r + b.r;
+    return dx * dx + dy * dy <= rr * rr;
+  }
+  if (a.kind === 'circle' || b.kind === 'circle') {
+    const circle = a.kind === 'circle' ? a : b;
+    const box = a.kind === 'circle' ? b : a;
+    const nx = Math.max(box.x, Math.min(circle.cx, box.x + box.w));
+    const ny = Math.max(box.y, Math.min(circle.cy, box.y + box.h));
+    const dx = circle.cx - nx;
+    const dy = circle.cy - ny;
+    return dx * dx + dy * dy <= circle.r * circle.r;
+  }
+  return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+}
+
+/**
+ * 碰撞保真清单（TODO 风格，供 1.5.0 转换/诊断消费，不让限制只活在注释里）：
+ * - rotation：非零旋转不参与判定（AABB 取舍）
+ * - nonUniformCircle：非均匀缩放下圆按内切圆近似（判定偏小）
+ */
+export function collisionNotes(entity: Entity): string[] {
+  const notes: string[] = [];
+  const col = entity.components.collider;
+  if (!col) return notes;
+  const t = entity.components.transform;
+  if (t.rotation % 360 !== 0) notes.push('rotation');
+  if (col.shape === 'circle' && t.scaleX !== t.scaleY) notes.push('nonUniformCircle');
+  return notes;
+}
+
+/**
+ * 碰撞系统：数组序配对（i < j，不依赖 Map/Set 迭代序或空间索引桶序），
+ * 读 World.transforms 做相交判定，只向 outbox 写 collision 事件，不写 transform
+ * （所以它必须排在 transform 之后，且后面不需要再跑一次 transform）。
+ * 每个相交对**对称发两条**（a→b、b→a）：1.5.0 script-vm 按 entityId 派发时两侧都能收到。
+ * trigger = a.isTrigger || b.isTrigger（任一为触发器则整对不产生物理响应）。
+ * O(n²) 配对：1.5.0 上均匀网格时必须按数组下标排序后再配对，否则桶序依赖坐标，确定性会丢。
+ * 实测（Node v26.12.1，网格摆放无重叠）：N=100/500/1000/2000 → 0.5 / 5.1 / 6.2 / 25.3 ms；
+ * 16ms 帧预算对应 N≈1000，2000 已超。
+ */
+export function collisionSystem(world: World): World {
+  const colliders: Array<{ entity: Entity; shape: ColliderShape }> = [];
+  for (const entity of world.entities) {
+    if (entity.visible === false) continue;
+    const wt = world.transforms.get(entity.id);
+    if (!wt) continue;
+    const shape = colliderShape(entity, wt);
+    if (shape) colliders.push({ entity, shape });
+  }
+  if (colliders.length < 2) return world;
+
+  const events: GameEvent[] = [];
+  for (let i = 0; i < colliders.length; i += 1) {
+    const a = colliders[i]!;
+    for (let j = i + 1; j < colliders.length; j += 1) {
+      const b = colliders[j]!;
+      if (!intersects(a.shape, b.shape)) continue;
+      const trigger = Boolean(a.entity.components.collider?.isTrigger || b.entity.components.collider?.isTrigger);
+      events.push({ type: 'collision', entityId: a.entity.id, payload: { otherId: b.entity.id, trigger } });
+      events.push({ type: 'collision', entityId: b.entity.id, payload: { otherId: a.entity.id, trigger } });
+    }
+  }
+  if (events.length === 0) return world;
+  return { ...world, outbox: [...world.outbox, ...events] };
+}
+
+/**
+ * 默认系统流水线：input → script（1.5.0 留空）→ animator → transform → collision。
+ * 顺序即语义：transform 是空间查询前置，collision 看本帧全部位移落定后的结果；
+ * 双缓冲只影响同帧状态可见性，不影响触发器语义。
+ */
+export function defaultSystems(): readonly System[] {
+  return [inputSystem, animatorSystem, transformSystem, collisionSystem];
 }
