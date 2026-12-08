@@ -2,6 +2,21 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/)。
 
+## [Unreleased] — 1.4.0 systems（开发中）
+
+### Added
+- 系统流水线固定顺序 **input → script（1.5.0 留空）→ animator → transform → collision**；本版 `defaultSystems()` 返回四个，script 位置只有注释不建空壳
+- `World.transforms` 每帧派生（不序列化）：`w/h` 恒正且已含累积 scale，`sx/sy`（1|-1）只表达镜像；anchor 在父局部空间解析（margin 随父链 scale 放大）
+- `advanceFixedStep`：帧循环入口 dt 钳制 0.1s（丢弃不补帧）+ 1/60 固定步累加，返回 `steps`（回放只重放整数步）
+- `inputSystem` / `animatorSystem`（运行态住 World，定义只读）/ `collisionSystem`（数组序配对、对称双向事件、只写 outbox）
+- 渲染器实体路径（shape → sprite → text 直读 transforms，scale/tint/flip 不再被投影丢弃）；实体页预览切 World 驱动
+- 树序投影：`resolveElements` 对实体页按 rootsOf → childrenOf DFS 输出
+
+### 性能基线（Node v26.12.1，10k 实体）
+- `transformSystem` 7.9 ms/帧（修复树序遍历 O(n²) 前为 405 ms/帧）
+- `collisionSystem` O(n²)：N=100/500/1000/2000 → 0.5 / 5.1 / 6.2 / 25.3 ms；**16ms 预算对应 N≈1000**
+- 1.5.0 空间索引 TODO：均匀网格分桶后必须按实体数组下标排序再配对，否则桶序依赖坐标、逐帧确定性丢失
+
 ## [1.3.0] — 2026-12-05 · 实体-组件场景图 + 运行时 World 地基（全流程工作台 1/8）
 
 按《GameUI Studio → 游戏开发全流程工作台执行方案》落地模块一（1.3.0 场景图）与模块二的地基层（1.4.0 World）。本版只动模型与运行时，不接 UI——先把地基做对：旧 Element 视图原样保留，实体视图并存一个版本，事件图/数据表/导出全部后续建在它上面。

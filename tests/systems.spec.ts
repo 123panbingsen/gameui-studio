@@ -12,7 +12,7 @@ import {
   type System,
   type World,
 } from '../src/runtime/world';
-import { animatorSystem, collisionSystem, defaultSystems, inputSystem, transformSystem } from '../src/runtime/systems';
+import { animatorSystem, collisionNotes, collisionSystem, defaultSystems, inputSystem, transformSystem } from '../src/runtime/systems';
 import type { AnimationClip, Entity, Scene } from '../src/core/types';
 
 type TransformPatch = Partial<Entity['components']['transform']>;
@@ -300,31 +300,53 @@ describe('collisionSystem：数组序配对、只写 outbox', () => {
   const collide = (entities: Entity[]): World =>
     stepWorld(createWorld(scene(entities)), 1 / 60, [transformSystem, collisionSystem]);
 
-  it('相交对按数组序产事件；不相交不产', () => {
+  it('相交对按数组序对称发两条；不相交不产', () => {
     const a = solid('a', 0, 0);
     const b = solid('b', 5, 5);
     const c = solid('c', 100, 100);
     const w = collide([a, b, c]);
     expect(w.outbox).toEqual([
       { type: 'collision', entityId: 'a', payload: { otherId: 'b', trigger: false } },
+      { type: 'collision', entityId: 'b', payload: { otherId: 'a', trigger: false } },
     ]);
   });
 
   it('配对顺序跟 entities 数组一致，不按 id 排序', () => {
     const w = collide([solid('b', 5, 5), solid('a', 0, 0)]);
+    expect(w.outbox.map((e) => e.entityId)).toEqual(['b', 'a']);
     expect(w.outbox[0]).toMatchObject({ entityId: 'b', payload: { otherId: 'a' } });
+    expect(w.outbox[1]).toMatchObject({ entityId: 'a', payload: { otherId: 'b' } });
   });
 
   it('圆 / 圆、圆 / 盒相交；隐藏实体跳过', () => {
     const c1 = solid('c1', 0, 0, { w: 10, h: 10 }, {}, true);
     const c2 = solid('c2', 8, 0, { w: 10, h: 10 }, {}, true);
-    expect(collide([c1, c2]).outbox).toHaveLength(1);
+    expect(collide([c1, c2]).outbox).toHaveLength(2);
 
     const box = solid('box', 8, 0);
-    expect(collide([solid('c3', 0, 0, { w: 10, h: 10 }, {}, true), box]).outbox).toHaveLength(1);
+    expect(collide([solid('c3', 0, 0, { w: 10, h: 10 }, {}, true), box]).outbox).toHaveLength(2);
 
     const hidden = solid('hidden', 5, 5, {}, { visible: false });
     expect(collide([solid('a', 0, 0), hidden]).outbox).toHaveLength(0);
+  });
+
+  it('镜像：collider offset 翻号，与镜像位置的非镜像实体结果一致', () => {
+    const make = (id: string, scaleX: 1 | -1, offsetX: number): Entity => {
+      const base = entity(id, { x: 0, y: 0, w: 40, h: 10, scaleX, scaleY: 1 });
+      return {
+        ...base,
+        components: { ...base.components, collider: { shape: 'box', offsetX, offsetY: 0, isTrigger: false } },
+      };
+    };
+    // 镜像：local [10,20] → 世界 [40-20, 40-10] = [20,30]；非镜像 offset 20 → 同一区间
+    const mirrored = make('m', -1, 10);
+    const normal = make('n', 1, 20);
+    const probe = solid('probe', 25, 0, { w: 10, h: 10 });
+
+    const wm = collide([mirrored, probe]);
+    const wn = collide([normal, probe]);
+    expect(wm.outbox.map((e) => e.entityId)).toEqual(['m', 'probe']);
+    expect(wn.outbox.map((e) => e.entityId)).toEqual(['n', 'probe']);
   });
 
   it('触发器标记进 payload；不写 transform / 实体', () => {
@@ -349,6 +371,29 @@ describe('collisionSystem：数组序配对、只写 outbox', () => {
       'transformSystem',
       'collisionSystem',
     ]);
+  });
+
+  it('collisionNotes：旋转 / 非均匀圆显式上报，不留只活在注释里的限制', () => {
+    const rotatedBase = solid('r', 0, 0);
+    const rotated: Entity = {
+      ...rotatedBase,
+      components: {
+        ...rotatedBase.components,
+        transform: { ...rotatedBase.components.transform, rotation: 45 },
+      },
+    };
+    expect(collisionNotes(rotated)).toEqual(['rotation']);
+
+    const circleBase = entity('c', { x: 0, y: 0, w: 20, h: 20, scaleX: 2, scaleY: 1 });
+    const circle: Entity = {
+      ...circleBase,
+      components: {
+        ...circleBase.components,
+        collider: { shape: 'circle', offsetX: 0, offsetY: 0, isTrigger: false },
+      },
+    };
+    expect(collisionNotes(circle)).toEqual(['nonUniformCircle']);
+    expect(collisionNotes(entity('plain'))).toEqual([]);
   });
 });
 
@@ -410,10 +455,21 @@ describe('确定性：同一输入序列 600 帧逐帧一致', () => {
     return snapshots;
   };
 
-  it('两次独立运行逐帧快照完全一致，且期间确实发生过碰撞', () => {
+  /** FNV-1a 32 位：把 600 帧快照固化成期望值，跨机器/跨 Node 的浮点漂移会当场变红 */
+  function fnv1a(text: string): number {
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < text.length; i += 1) {
+      hash ^= text.charCodeAt(i);
+      hash = Math.imul(hash, 0x01000193);
+    }
+    return hash >>> 0;
+  }
+
+  it('两次独立运行逐帧一致，且 600 帧快照哈希固定', () => {
     const a = run();
     const b = run();
     expect(a).toEqual(b);
     expect(a.some((s) => s.includes('"collision"'))).toBe(true);
+    expect(fnv1a(a.join('\n'))).toBe(2395081969);
   });
 });
