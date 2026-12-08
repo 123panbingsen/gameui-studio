@@ -47,14 +47,10 @@ export function drawEntity(
   ctx.globalAlpha = opacity;
   ctx.translate(wt.x + wt.w / 2, wt.y + wt.h / 2);
   if (wt.rotation) ctx.rotate((wt.rotation * Math.PI) / 180);
-  const scaleX = wt.scaleX || 1;
-  const scaleY = wt.scaleY || 1;
-  ctx.scale(scaleX, scaleY);
 
-  // 局部尺寸 = 世界尺寸 / 累积 scale；以实体中心为原点
-  const w = Math.abs(wt.w / scaleX);
-  const h = Math.abs(wt.h / scaleY);
-  const box: Box = { x: -w / 2, y: -h / 2, w, h };
+  // w/h 已含累积 scale 且恒正，不得再乘任何缩放；sx/sy 只表达镜像
+  if (wt.sx === -1 || wt.sy === -1) ctx.scale(wt.sx, wt.sy);
+  const box: Box = { x: -wt.w / 2, y: -wt.h / 2, w: wt.w, h: wt.h };
 
   const { shape, sprite, text } = entity.components;
   if (shape) drawShape(ctx, shape, box);

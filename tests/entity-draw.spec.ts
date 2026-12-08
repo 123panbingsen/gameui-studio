@@ -66,7 +66,7 @@ describe('实体绘制顺序与变换', () => {
     expect(textIndex).toBeGreaterThan(fillIndex);
   });
 
-  it('世界坐标/累积 scale 应用到 ctx（嵌套子实体按父偏移）', () => {
+  it('世界坐标已含累积 scale：尺寸不再乘 ctx.scale，嵌套子实体按父偏移', () => {
     const root = entity('root', {
       components: {
         transform: { x: 10, y: 20, w: 100, h: 50, rotation: 0, scaleX: 2, scaleY: 2 },
@@ -85,9 +85,22 @@ describe('实体绘制顺序与变换', () => {
     // 父世界矩形 (10,20,200,100)，中心 (110,70)；子世界 (20,30,20,20)，中心 (30,40)
     expect(translates).toContainEqual([110, 70]);
     expect(translates).toContainEqual([30, 40]);
+    // 累积 scale 已乘进 w/h，渲染不得再缩放（只会出现 ±1 的镜像调用）
     const scales = calls.filter((c) => c.method === 'scale').map((c) => c.args);
-    expect(scales).toContainEqual([2, 2]); // 父累积 scale
-    expect(scales).toContainEqual([2, 2]); // 子累积 scale（父 2 × 自身 1）
+    expect(scales.every(([sx, sy]) => Math.abs(sx as number) === 1 && Math.abs(sy as number) === 1)).toBe(true);
+  });
+
+  it('镜像：世界 w 恒正，sx=-1 只翻绘制不改尺寸', () => {
+    const mirror = entity('mirror', {
+      components: {
+        transform: { x: 10, y: 0, w: 40, h: 20, rotation: 0, scaleX: -1, scaleY: 1 },
+        shape: { shape: 'rect', fill: '#000' },
+      },
+    });
+    const calls = draw([mirror]);
+    const translates = calls.filter((c) => c.method === 'translate').map((c) => c.args);
+    expect(translates).toContainEqual([30, 10]); // 世界 w=40 恒正，中心 = 10 + 20
+    expect(calls.some((c) => c.method === 'scale' && c.args[0] === -1 && c.args[1] === 1)).toBe(true);
   });
 
   it('opacity 沿树乘法继承', () => {
